@@ -1,0 +1,92 @@
+// Author: OpenAI Codex
+/// \file
+/// Finite-width rankings and relations between loop states.
+
+#ifndef CPROVER_AFFLUENT_TERMINATION_RELATIONS_H
+#define CPROVER_AFFLUENT_TERMINATION_RELATIONS_H
+
+#include "loop_model.h"
+
+class loop_relation_spacet;
+class message_handlert;
+class namespacet;
+
+/// A fresh propositional query for each obligation. Only UNSAT discharges it.
+class affluence_obligationst
+{
+public:
+  affluence_obligationst(
+    const namespacet &ns,
+    message_handlert &messages,
+    bool transitive_only = false)
+    : transitive_only(transitive_only), ns(ns), messages(messages)
+  {
+  }
+
+  const bool transitive_only;
+  mutable std::size_t sat_queries = 0;
+  mutable std::size_t rank_pairs_tried = 0;
+
+  std::optional<exprt> synthesize_progress(
+    const exprt &step,
+    const std::vector<symbol_exprt> &variables,
+    const loop_relation_spacet &space) const;
+
+  /// Optionally capture concrete values from a satisfiable obligation.
+  using modelt = std::vector<std::pair<symbol_exprt, exprt>>;
+  bool unsatisfiable(const exprt &, modelt *model = nullptr) const;
+  exprt simplify(exprt) const;
+
+  mutable std::size_t composition_queries = 0;
+  mutable std::size_t composition_cache_hits = 0;
+  mutable std::size_t shortcut_attempts = 0;
+
+private:
+  const namespacet &ns;
+  message_handlert &messages;
+};
+
+/// Instantiate the registered expression templates for primary ranks.
+std::vector<exprt>
+ranking_template_terms(const std::vector<symbol_exprt> &variables);
+
+struct scalar_rankt
+{
+  std::size_t variable;
+  bool increasing;
+};
+
+/// Relations are stored as expressions over (x,y). Simultaneous substitution
+/// constructs their (y,z) and (x,z) instances for composition checks.
+class loop_relation_spacet
+{
+public:
+  explicit loop_relation_spacet(const std::vector<symbol_exprt> &variables);
+
+  exprt exact_step(const iteration_patht &) const;
+  exprt strict_progress(scalar_rankt) const;
+  exprt widened_step(const iteration_patht &, scalar_rankt) const;
+  exprt generalized_step(const iteration_patht &, scalar_rankt) const;
+  exprt post_value(exprt value) const
+  {
+    shift_both(value);
+    return value;
+  }
+
+  /// Turn the first and last states of a model into a singleton relation.
+  std::optional<exprt> shortcut(const affluence_obligationst::modelt &) const;
+
+  exprt on_middle_and_last(exprt) const;
+  exprt on_first_and_last(exprt) const;
+
+private:
+  exprt step(
+    const iteration_patht &,
+    std::optional<scalar_rankt> widening,
+    bool bound_progress = true) const;
+
+  std::vector<symbol_exprt> before, after;
+  replace_symbolt shift_both, shift_after;
+};
+
+#endif

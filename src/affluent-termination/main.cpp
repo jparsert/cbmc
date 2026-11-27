@@ -1,0 +1,233 @@
+// Author: OpenAI Codex
+/// \file
+/// Command line and human-readable proof output.
+
+#include <util/config.h>
+#include <util/exit_codes.h>
+#include <util/format_expr.h>
+#include <util/namespace.h>
+#include <util/options.h>
+#include <util/parse_options.h>
+#include <util/version.h>
+
+#include <goto-programs/initialize_goto_model.h>
+
+#include <ansi-c/ansi_c_language.h>
+#include <ansi-c/gcc_version.h>
+#include <ansi-c/goto-conversion/goto_check_c.h>
+#include <langapi/mode.h>
+
+#include "affluence.h"
+#include "inline_helpers.h"
+
+#include <chrono>
+#include <iostream>
+
+namespace
+{
+void print_certificate(
+  const single_loop_modelt &loop,
+  const affluence_certificatet &proof,
+  bool show_proof)
+{
+  if(show_proof)
+  {
+    if(!loop.has_loop)
+      std::cout << "acyclic control flow\n";
+    else if(proof.relations.empty() && !loop.no_first_backedge)
+      std::cout << "no feasible head-to-head step\n";
+    for(std::size_t i = 0; i < proof.relations.size(); ++i)
+    {
+      const auto &relation = proof.relations[i];
+      std::cout << "T" << i + 1 << " = " << format(relation.clause)
+                << "\n   rank: " << format(relation.progress) << '\n';
+    }
+  }
+  if(proof.transitive_union.has_value())
+    std::cout << "transitive union: "
+              << (*proof.transitive_union ? "yes" : "no") << '\n';
+}
+
+class affluent_optionst : public parse_options_baset
+{
+public:
+  affluent_optionst(int argc, const char **argv)
+    : parse_options_baset(
+        "(function):(show-proof)(check-transitivity)(require-transitivity)("
+        "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
+        "induction)(no-lexicographic)(no-path-"
+        "generalization)(no-ranking-templates)(no-shortcut-repair)(no-inline-"
+        "helpers)(no-sequential-loops)(stats)("
+        "signed-overflow):(version)(32)(64)",
+        argc,
+        argv,
+        "affluent-termination")
+  {
+  }
+
+  void help() override
+  {
+    std::cout
+      << "Usage: affluent-termination [options] file.c\n"
+      << "  --function NAME       analyze this function (default: main)\n"
+      << "  --show-proof          print the ordered relations (#next = "
+         "post-state)\n"
+      << "  --check-transitivity  test the union of the accepted relations\n"
+      << "  --require-transitivity  search for a transitive union\n"
+      << "  --no-interval-facts   disable loop-head interval bounds\n"
+      << "  --no-first-entry      disable the first-iteration feasibility "
+         "check\n"
+      << "  --no-relational-facts  disable relational facts for overflow "
+         "checks\n"
+      << "  --no-overflow-induction  disable two-step overflow induction\n"
+      << "  --no-lexicographic   disable scalar lexicographic pairs\n"
+      << "  --no-path-generalization  disable unbounded scalar path widening\n"
+      << "  --no-ranking-templates  disable compound ranking templates\n"
+      << "  --no-shortcut-repair  disable witness-guided shortcut synthesis\n"
+      << "  --no-inline-helpers  disable direct helper inlining\n"
+      << "  --no-sequential-loops  limit analysis to a single loop head\n"
+      << "  --stats               print synthesis counters and elapsed time\n"
+      << "  --signed-overflow MODE  unknown (default) or wrap\n"
+      << "  --32, --64            select CBMC's target word model\n"
+      << "  --version             print the CBMC version\n";
+  }
+
+  int doit() override
+  {
+    if(cmdline.isset("version"))
+    {
+      std::cout << CBMC_VERSION << '\n';
+      return CPROVER_EXIT_SUCCESS;
+    }
+    if(cmdline.args.size() != 1 || config.set(cmdline))
+    {
+      usage_error();
+      return CPROVER_EXIT_USAGE_ERROR;
+    }
+    ui_message_handler.set_verbosity(messaget::M_WARNING);
+    register_language(new_ansi_c_language);
+    if(config.ansi_c.preprocessor == configt::ansi_ct::preprocessort::GCC)
+    {
+      gcc_versiont gcc;
+      gcc.get("gcc");
+      configure_gcc(gcc);
+    }
+
+    const auto function = cmdline.value_opt("function").value_or("main");
+    const auto overflow_mode = cmdline.value_opt("signed-overflow").value_or("unknown");
+    if(overflow_mode != "unknown" && overflow_mode != "wrap")
+    {
+      std::cerr << "Invalid --signed-overflow mode; use unknown or wrap\n";
+      return CPROVER_EXIT_USAGE_ERROR;
+    }
+    std::cout << "Arithmetic semantics: signed overflow " << overflow_mode << '\n';
+    optionst options;
+    if(cmdline.isset("function"))
+      options.set_option("function", function);
+    auto model =
+      initialize_goto_model(cmdline.args, ui_message_handler, options);
+    options.set_option("signed-overflow-check", true);
+    options.set_option("div-by-zero-check", true);
+
+    const namespacet ns(model.symbol_table);
+    const affluence_obligationst solver(
+      ns, ui_message_handler, cmdline.isset("require-transitivity"));
+    const auto start = std::chrono::steady_clock::now();
+    auto print_stats = [&]
+    {
+      if(cmdline.isset("stats"))
+        std::cout << "rank pairs tried: " << solver.rank_pairs_tried
+                  << ", SAT calls: " << solver.sat_queries
+                  << ", composition queries: " << solver.composition_queries
+                  << ", composition cache hits: "
+                  << solver.composition_cache_hits
+                  << ", shortcut attempts: " << solver.shortcut_attempts
+                  << ", analysis seconds: "
+                  << std::chrono::duration<double>(
+                       std::chrono::steady_clock::now() - start)
+                       .count()
+                  << '\n';
+    };
+    try
+    {
+      if(!cmdline.isset("no-inline-helpers"))
+        inline_affluence_helpers(model, function, ui_message_handler);
+      // Instrument the expanded body so helper arithmetic is checked too.
+      goto_check_c(options, model, ui_message_handler);
+      if(overflow_mode == "wrap")
+      {
+        // Preserve division and remainder overflow checks, which have no
+        // chosen wraparound interpretation; discard only arithmetic checks.
+        for(auto &entry : model.goto_functions.function_map)
+          for(auto &instruction : entry.second.body.instructions)
+            if(instruction.is_assert() &&
+               instruction.source_location().get_property_class() == "overflow")
+            {
+              const auto comment = id2string(instruction.source_location().get_comment());
+              if(comment.find("arithmetic overflow on signed division") != 0 &&
+                 comment.find("result of signed mod is not representable") != 0)
+                instruction = goto_programt::make_skip(instruction.source_location());
+            }
+      }
+      model.goto_functions.update();
+      auto loops = extract_affluence_loops(
+        model,
+        function,
+        solver,
+        {!cmdline.isset("no-interval-facts"),
+         !cmdline.isset("no-first-entry"),
+         !cmdline.isset("no-relational-facts"),
+         !cmdline.isset("no-overflow-induction")},
+        !cmdline.isset("no-sequential-loops"));
+      if(loops.empty())
+        loops.emplace_back();
+
+      const affluence_search_optionst search{
+        !cmdline.isset("no-lexicographic"),
+        !cmdline.isset("no-path-generalization"),
+        !cmdline.isset("no-ranking-templates"),
+        !cmdline.isset("no-shortcut-repair")};
+      std::vector<affluence_certificatet> proofs;
+      for(const auto &loop : loops)
+        proofs.push_back(prove_by_affluence(
+          loop, solver, cmdline.isset("check-transitivity"), search));
+
+      std::cout << "TERMINATING " << function << '\n';
+      const bool show = cmdline.isset("show-proof");
+      for(std::size_t i = 0; i < loops.size(); ++i)
+      {
+        const auto &loop = loops[i];
+        if(loops.size() > 1 && (show || proofs[i].transitive_union.has_value()))
+          std::cout << "loop " << i + 1 << " of " << loops.size() << '\n';
+        if(show && !loop.interval_fact.is_true())
+          std::cout << "loop-head interval: " << format(loop.interval_fact)
+                    << '\n';
+        if(show && !loop.relational_fact.is_true())
+          std::cout << "loop-head relational facts: "
+                    << format(loop.relational_fact) << '\n';
+        if(loop.overflow_proved_by_induction)
+          std::cout << "signed overflow ruled out by two-step induction"
+                    << (loops.size() > 1 ? " in loop " + std::to_string(i + 1)
+                                         : "")
+                    << '\n';
+        if(show && loop.no_first_backedge)
+          std::cout << "no feasible first back edge\n";
+        print_certificate(loop, proofs[i], show);
+      }
+      print_stats();
+      return CPROVER_EXIT_VERIFICATION_SAFE;
+    }
+    catch(const affluence_inconclusivet &e)
+    {
+      std::cout << "UNKNOWN " << function << " (" << e.what() << ")\n";
+      print_stats();
+      return CPROVER_EXIT_VERIFICATION_INCONCLUSIVE;
+    }
+  }
+};
+} // namespace
+
+int main(int argc, const char **argv)
+{
+  return affluent_optionst(argc, argv).main();
+}

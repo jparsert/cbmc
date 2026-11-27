@@ -1,0 +1,197 @@
+function(affluence_case name status pattern)
+  add_test(NAME affluent-termination-${name}
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c" "-DOPTIONS=${ARGN}"
+      "-DEXPECTED_STATUS=${status}" "-DEXPECTED_OUTPUT=${pattern}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-${name}
+    PROPERTIES LABELS "affluent-termination" TIMEOUT 30)
+endfunction()
+
+affluence_case(alternating 0 "transitive union: no" --function run --check-transitivity)
+affluence_case(countdown 0 "transitive union: yes" --function run --check-transitivity)
+affluence_case(main 0 "TERMINATING")
+affluence_case(acyclic 0 "TERMINATING" --function run)
+affluence_case(cycle 5 "no affluent ordering" --function run)
+affluence_case(continue 5 "UNKNOWN" --function run)
+affluence_case(wrap 5 "UNKNOWN" --function run)
+affluence_case(nested 5 "UNKNOWN" --function run)
+affluence_case(callee 5 "UNKNOWN" --function run)
+affluence_case(signed-overflow 5 "reachability unconfirmed" --function run)
+add_test(NAME affluent-termination-signed-wrap-exit
+  COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/signed-overflow.c"
+    "-DOPTIONS=--function;run;--signed-overflow;wrap"
+    "-DEXPECTED_STATUS=0" "-DEXPECTED_OUTPUT=Arithmetic semantics: signed overflow wrap"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+set_tests_properties(affluent-termination-signed-wrap-exit PROPERTIES LABELS affluent-termination TIMEOUT 30)
+affluence_case(signed-wrap-cycle 5 "UNKNOWN" --function run --signed-overflow wrap)
+affluence_case(signed-division-overflow 5 "overflow" --function run --signed-overflow wrap)
+add_test(NAME affluent-termination-wrap-remainder-overflow
+  COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/signed-remainder-overflow.c"
+    "-DOPTIONS=--function;run;--signed-overflow;wrap"
+    "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=overflow"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+set_tests_properties(affluent-termination-wrap-remainder-overflow PROPERTIES LABELS affluent-termination TIMEOUT 30)
+affluence_case(break 0 "TERMINATING" --function run)
+affluence_case(sequential 5 "UNKNOWN" --function run)
+affluence_case(volatile 5 "UNKNOWN" --function run)
+affluence_case(oostrom_cycle 5 "UNKNOWN" --function run)
+affluence_case(oostrom_example17 5 "UNKNOWN" --function run)
+affluence_case(oostrom_choice 0 "transitive union: yes" --function run --check-transitivity)
+affluence_case(oostrom_example18_2 5 "UNKNOWN" --function run)
+add_test(NAME affluent-termination-relation-oracle
+  COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/check_relations.py")
+set_tests_properties(affluent-termination-relation-oracle
+  PROPERTIES LABELS "affluent-termination" TIMEOUT 30)
+affluence_case(oostrom_example11 5 "UNKNOWN" --function run)
+affluence_case(sum-rank 0 "rank: .*\\+" --function run --show-proof)
+affluence_case(reset-rank 0 "run::x#next ≤ run::x" --function run --show-proof)
+affluence_case(swap-cycle 5 "UNKNOWN" --function run)
+affluence_case(choice-self 5 "UNKNOWN" --function run)
+affluence_case(choice-pair 5 "UNKNOWN" --function run)
+affluence_case(choice-mixed 5 "UNKNOWN" --function run)
+if(enable_cbmc_tests)
+  add_executable(choice-obligations choice_obligations.cpp)
+  target_link_libraries(choice-obligations affluent-termination-lib)
+  add_test(NAME affluent-termination-choice-obligations
+    COMMAND choice-obligations "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(affluent-termination-choice-obligations
+    PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endif()
+add_test(NAME affluent-termination-choice-transitive
+  COMMAND affluent-termination --function run --require-transitivity
+    "${CMAKE_CURRENT_SOURCE_DIR}/oostrom_choice.c")
+set_tests_properties(affluent-termination-choice-transitive PROPERTIES
+  LABELS affluent-termination PASS_REGULAR_EXPRESSION "transitive union: yes")
+affluence_case(loop-carried-choice 5 "no affluent ordering" --function run)
+affluence_case(uninitialized-local 5 "uninitialized or unprojected loop local" --function run)
+
+# The same loop must be provable with affluence and inconclusive when the
+# current candidate search is restricted to transitive unions.
+foreach(name IN ITEMS reset-then-countdown parity-countdown countdown-then-alternate)
+  affluence_case(${name} 0 "transitive union: no" --function run --check-transitivity)
+  add_test(NAME affluent-termination-${name}-transitive
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+      "-DOPTIONS=--function;run;--require-transitivity"
+      "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=UNKNOWN.*candidate families"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-${name}-transitive
+    PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endforeach()
+
+affluence_case(interval-bound 0 "loop-head interval:" --function run --show-proof --no-first-entry)
+affluence_case(first-entry 0 "no feasible first back edge" --function run --show-proof --no-interval-facts)
+affluence_case(first-entry-cycle 5 "UNKNOWN" --function run)
+affluence_case(interval-cast-cycle 5 "UNKNOWN" --function run)
+affluence_case(entry-overflow 5 "reachable signed overflow" --function run)
+foreach(name IN ITEMS interval-bound first-entry)
+  add_test(NAME affluent-termination-${name}-facts-off
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+      "-DOPTIONS=--function;run;--no-interval-facts;--no-first-entry"
+      "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=UNKNOWN"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-${name}-facts-off PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endforeach()
+affluence_case(entry-alias-cycle 5 "UNKNOWN" --function run)
+
+affluence_case(scalar-lexicographic 0 "transitive union: yes"
+  --function run --require-transitivity --no-ranking-templates)
+foreach(name IN ITEMS scalar-lexicographic oostrom_choice)
+  if(name STREQUAL "scalar-lexicographic")
+    set(disable_flag --no-lexicographic)
+  else()
+    set(disable_flag --no-ranking-templates)
+  endif()
+  add_test(NAME affluent-termination-${name}-search-disabled
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+      "-DOPTIONS=--function;run;${disable_flag}"
+      "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=UNKNOWN"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-${name}-search-disabled PROPERTIES
+    LABELS affluent-termination TIMEOUT 30)
+endforeach()
+
+# Known cycles must remain inconclusive unless the tool proves nontermination.
+foreach(name IN ITEMS lexicographic-reset-cycle parity-unit-cycle sunset-cycle)
+  foreach(mode IN ITEMS affluent transitive)
+    set(mode_flags)
+    if(mode STREQUAL "transitive")
+      set(mode_flags --require-transitivity)
+    endif()
+    foreach(search IN ITEMS default no-lexicographic no-path-generalization no-ranking-templates)
+      set(search_flags)
+      if(NOT search STREQUAL "default")
+        set(search_flags --${search})
+      endif()
+      set(test affluent-termination-${name}-${mode}-${search})
+      add_test(NAME ${test}
+        COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+          "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+          "-DOPTIONS=--function;run;${mode_flags};${search_flags}"
+          -DKNOWN_NONTERMINATING=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+      set_tests_properties(${test} PROPERTIES LABELS affluent-termination TIMEOUT 30)
+    endforeach()
+  endforeach()
+endforeach()
+
+affluence_case(shortcut-repair 0 "shortcut attempts: [1-9]"
+  --function run --stats --check-transitivity)
+add_test(NAME affluent-termination-shortcut-repair-disabled
+  COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/shortcut-repair.c"
+    "-DOPTIONS=--function;run;--no-shortcut-repair"
+    "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=UNKNOWN"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+set_tests_properties(affluent-termination-shortcut-repair-disabled PROPERTIES
+  LABELS affluent-termination TIMEOUT 30)
+
+affluence_case(helper-countdown 0 "TERMINATING run" --function run)
+affluence_case(recursive-helper 5 "recursive call" --function run)
+affluence_case(missing-helper 5 "function body unavailable" --function run)
+affluence_case(sequential-loops 0 "loop 2 of 2" --function run
+  --require-transitivity --show-proof)
+affluence_case(sequential-loop-cycle 5 "no affluent ordering" --function run)
+affluence_case(loop-interior-entry 5 "jump into loop interior" --function run)
+foreach(name IN ITEMS helper-countdown sequential-loops)
+  if(name STREQUAL "helper-countdown")
+    set(disable_flag --no-inline-helpers)
+  else()
+    set(disable_flag --no-sequential-loops)
+  endif()
+  add_test(NAME affluent-termination-${name}-disabled
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+      "-DOPTIONS=--function;run;${disable_flag}"
+      "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=UNKNOWN"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-${name}-disabled PROPERTIES
+    LABELS affluent-termination TIMEOUT 30)
+endforeach()
+
+affluence_case(nondet-countdown 0 "transitive union: yes" --function run --check-transitivity)
+affluence_case(nondet-breaks-invariant 5 "no affluent ordering" --function run)
+
+affluence_case(division-countdown 0 "TERMINATING run" --function run)
+affluence_case(remainder-countdown 0 "TERMINATING run" --function run)
+affluence_case(zero-divisor-exit 5 "possible division or remainder by zero" --function run)
+affluence_case(signed-remainder-overflow 5 "possible signed overflow" --function run)
+
+affluence_case(overflow-relational 0 "loop-head relational facts:"
+  --function run --show-proof --no-overflow-induction)
+affluence_case(overflow-induction 0 "signed overflow ruled out by two-step induction"
+  --function run --no-relational-facts --no-interval-facts)
+foreach(name IN ITEMS overflow-relational overflow-induction)
+  add_test(NAME affluent-termination-${name}-fallbacks-off
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${name}.c"
+      "-DOPTIONS=--function;run;--no-relational-facts;--no-overflow-induction;--no-interval-facts"
+      "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=possible signed overflow"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-${name}-fallbacks-off PROPERTIES
+    LABELS affluent-termination TIMEOUT 30)
+endforeach()

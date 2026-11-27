@@ -28,6 +28,12 @@ public:
   // Return true if `checked_expr` is consistent with all examples.
   bool evaluate();
 
+  /// Relation witnesses contain both state frames in their positive valuation.
+  bool holds_on(const cext &example)
+  {
+    return evaluate_rec_bool(checked_expr, example, true);
+  }
+
 protected:
   // Recursively evaluate boolean expressions on `cex`.
   // If `is_positive` is set, evaluate on the positive example in `cex`.

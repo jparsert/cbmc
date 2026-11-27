@@ -13,6 +13,7 @@ Author: Qinheping Hu
 #define CPROVER_GOTO_SYNTHESIZER_CEGIS_VERIFIER_H
 
 #include <util/mp_arith.h>
+#include <solvers/decision_procedure.h>
 
 #include <goto-programs/goto_model.h>
 #include <goto-programs/loop_ids.h>
@@ -100,6 +101,12 @@ public:
 class cegis_verifiert
 {
 public:
+  /// Check a quantifier-free relation obligation. A SAT result fills example
+  /// with available values of the requested pre- and post-state symbols.
+  static decision_proceduret::resultt verify_relation(
+    const exprt &violation, const std::vector<exprt> &symbols,
+    const namespacet &ns, message_handlert &messages, cext &example);
+
   cegis_verifiert(
     const invariant_mapt &invariant_candidates,
     const std::map<loop_idt, std::set<exprt>> &assigns_map,
