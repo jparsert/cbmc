@@ -4,15 +4,20 @@
 
 #include "loop_model.h"
 
+#include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/namespace.h>
+#include <util/std_code.h>
 #include <util/symbol.h>
 
 #include <goto-programs/goto_model.h>
 
 #include "loop_facts.h"
+#include "relations.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -24,11 +29,24 @@ struct loop_boundst
 {
   pct head;
   pct latch; // Last instruction with a back edge to head.
+
+  bool contains(pct pc) const
+  {
+    return head->location_number <= pc->location_number &&
+           pc->location_number <= latch->location_number;
+  }
 };
 
-/// Each cycle must include a backward edge. Group these by target and
-/// accept only disjoint regions with no forward entry into their interiors.
-std::vector<loop_boundst> find_loops(const goto_programt &body, bool sequential)
+struct loop_regiont
+{
+  loop_boundst bounds;
+  std::vector<loop_regiont> children;
+};
+
+/// Back edges define a forest of disjoint or strictly nested regions.
+/// Validate entries against every region, including each enclosing loop.
+std::vector<loop_regiont>
+find_loops(const goto_programt &body, bool sequential, bool allow_nested)
 {
   std::map<unsigned, loop_boundst> by_head;
   for(auto pc = body.instructions.begin(); pc != body.instructions.end(); ++pc)
@@ -54,31 +72,33 @@ std::vector<loop_boundst> find_loops(const goto_programt &body, bool sequential)
   if(!sequential && by_head.size() > 1)
     throw affluence_inconclusivet("multiple loop heads");
 
-  std::vector<loop_boundst> loops;
+  std::vector<loop_regiont> loops;
+  std::vector<loop_regiont *> parents;
   for(const auto &entry : by_head)
   {
     const auto &loop = entry.second;
+    while(!parents.empty() && !parents.back()->bounds.contains(loop.head))
+      parents.pop_back();
     if(
-      !loops.empty() &&
-      loops.back().latch->location_number >= loop.head->location_number)
+      !parents.empty() &&
+      (!allow_nested || !parents.back()->bounds.contains(loop.latch)))
       throw affluence_inconclusivet("nested or overlapping loops");
-    loops.push_back(loop);
+    auto &siblings = parents.empty() ? loops : parents.back()->children;
+    siblings.push_back({loop, {}});
+    parents.push_back(&siblings.back());
   }
-  for(const auto &instruction : body.instructions)
-    if(instruction.is_goto() && !instruction.condition().is_false())
+  for(auto pc = body.instructions.begin(); pc != body.instructions.end(); ++pc)
+    if(pc->is_goto() && !pc->condition().is_false())
     {
-      const auto target = instruction.get_target()->location_number;
-      const auto loop = by_head.upper_bound(target);
-      if(loop == by_head.begin())
-        continue;
-      const auto &bounds = std::prev(loop)->second;
-      const auto first = bounds.head->location_number;
-      const auto last = bounds.latch->location_number;
-      if(
-        first < target && target <= last &&
-        (instruction.location_number < first ||
-         instruction.location_number > last))
-        throw affluence_inconclusivet("jump into loop interior");
+      const auto target = pc->get_target();
+      for(const auto &entry : by_head)
+      {
+        const auto &bounds = entry.second;
+        if(
+          bounds.contains(target) && target != bounds.head &&
+          !bounds.contains(pc))
+          throw affluence_inconclusivet("jump into loop interior");
+      }
     }
   return loops;
 }
@@ -125,7 +145,10 @@ void collect_variables(
     collect_variables(operand, ns, variables);
 }
 
-variable_mapt loop_variables(const loop_boundst &loop, const namespacet &ns)
+variable_mapt loop_variables(
+  const loop_boundst &loop,
+  const namespacet &ns,
+  bool keep_locals = false)
 {
   variable_mapt variables;
   for(auto pc = loop.head; pc != std::next(loop.latch); ++pc)
@@ -140,6 +163,9 @@ variable_mapt loop_variables(const loop_boundst &loop, const namespacet &ns)
     else if(pc->is_goto() || pc->is_assume())
       collect_variables(pc->condition(), ns, variables);
   }
+  // At internal cutpoints locals may be live across a transition.
+  if(keep_locals)
+    return variables;
   // Project iteration-local storage out of the loop-head state. Later checks
   // reject any residual reference after sequential substitution.
   for(auto pc = loop.head; pc != std::next(loop.latch); ++pc)
@@ -163,9 +189,127 @@ struct work_itemt
   iteration_patht path;
 };
 
-void enumerate_paths(const loop_boundst &loop, single_loop_modelt &model)
+struct summary_exitt
 {
-  std::vector<work_itemt> pending{{loop.head, {}}};
+  pct target;
+  std::vector<symbol_exprt> zero_values;
+};
+
+struct loop_summaryt
+{
+  std::set<symbol_exprt> modified;
+  std::vector<summary_exitt> exits;
+};
+
+using loop_summariest = std::map<unsigned, loop_summaryt>;
+struct cutpointt
+{
+  pct instruction;
+  exprt guard;
+  exprt suggested_guard;
+};
+using cutpointst = std::map<unsigned, cutpointt>;
+
+using path_snapshots_t =
+  std::map<unsigned, std::optional<std::vector<iteration_patht>>>;
+
+struct loop_path_observationst
+{
+  path_snapshots_t entries;
+  path_snapshots_t exits;
+};
+
+/// Drop optional facts for a location if its complete path set is too large.
+void record_path(
+  path_snapshots_t &snapshots,
+  pct location,
+  const iteration_patht &path)
+{
+  auto &paths = snapshots.try_emplace(location->location_number, std::in_place)
+                  .first->second;
+  if(paths && paths->size() == 16)
+    paths.reset();
+  if(paths)
+    paths->push_back(path);
+}
+
+const std::vector<iteration_patht> *
+paths_at(const path_snapshots_t &snapshots, pct location)
+{
+  const auto it = snapshots.find(location->location_number);
+  return it != snapshots.end() && it->second ? &*it->second : nullptr;
+}
+
+/// Include every structural exit, even when it may be infeasible. The
+/// enclosing proof may use this summary only after proving the child.
+loop_summaryt summarize_loop(
+  const goto_programt &body,
+  const loop_boundst &loop,
+  const affluence_obligationst &solver)
+{
+  loop_summaryt summary;
+  std::map<unsigned, std::pair<pct, exprt::operandst>> exit_edges;
+  for(auto pc = loop.head; loop.contains(pc); ++pc)
+  {
+    if(pc->is_assign())
+      summary.modified.insert(to_symbol_expr(pc->assign_lhs()));
+    if(pc->is_decl())
+      summary.modified.insert(pc->decl_symbol());
+    if(pc->is_dead())
+      summary.modified.insert(pc->dead_symbol());
+    for(auto next : body.get_successors(pc))
+      if(!loop.contains(next))
+      {
+        auto &exit =
+          exit_edges
+            .try_emplace(next->location_number, next, exprt::operandst{})
+            .first->second;
+        // Each guard describes the state immediately before this exit.
+        if(
+          pc->is_goto() && next == pc->get_target() && next != std::next(pc) &&
+          !has_subexpr(pc->condition(), ID_side_effect))
+          exit.second.push_back(pc->condition());
+        else
+          exit.second.push_back(true_exprt());
+      }
+  }
+  // Restore a zero value only when every edge to this destination forces it.
+  for(const auto &entry : exit_edges)
+  {
+    const auto &exit = entry.second;
+    summary_exitt effect{exit.first, {}};
+    const auto guard = disjunction(exit.second);
+    for(const auto &variable : find_symbols(guard))
+      if(
+        summary.modified.count(variable) &&
+        (variable.type().id() == ID_signedbv ||
+         variable.type().id() == ID_unsignedbv) &&
+        solver.unsatisfiable(and_exprt(
+          guard, notequal_exprt(variable, from_integer(0, variable.type())))))
+        effect.zero_values.push_back(variable);
+    summary.exits.push_back(std::move(effect));
+  }
+  return summary;
+}
+
+void enumerate_paths_from(
+  const loop_boundst &loop,
+  pct source,
+  exprt source_guard,
+  const loop_summariest &summaries,
+  const cutpointst &cutpoints,
+  single_loop_modelt &model,
+  loop_path_observationst *observations = nullptr)
+{
+  iteration_patht initial;
+  initial.guard = std::move(source_guard);
+  const auto &location = model.control_location;
+  if(location)
+    initial.guard = conjunction(
+      initial.guard,
+      equal_exprt(
+        *location, from_integer(source->location_number, location->type())));
+  std::vector<work_itemt> pending{{source, std::move(initial)}};
 
   // A budget exhaustion invalidates the entire extraction. Dropping an edge
   // at this point could incorrectly prove termination of the remaining paths.
@@ -175,15 +319,22 @@ void enumerate_paths(const loop_boundst &loop, single_loop_modelt &model)
       return;
     if(!guard.is_true())
       path.guard = conjunction(std::move(path.guard), guard);
-    if(next == loop.head)
+    if(cutpoints.count(next->location_number))
     {
       if(model.paths.size() == 16)
         throw affluence_inconclusivet("more than 16 loop paths");
+      if(location)
+      {
+        path.cutpoint_edge = {source->location_number, next->location_number};
+        path.updates.set(
+          *location, from_integer(next->location_number, location->type()));
+      }
       model.paths.push_back(std::move(path));
     }
-    else if(next->location_number <= loop.latch->location_number)
+    else if(loop.contains(next))
       pending.push_back({next, std::move(path)});
-    // Past the last latch, all edges are forward; this iteration has exited.
+    else if(observations)
+      record_path(observations->exits, next, path);
   };
 
   std::set<symbol_exprt> head_symbols(
@@ -205,6 +356,26 @@ void enumerate_paths(const loop_boundst &loop, single_loop_modelt &model)
     pending.pop_back();
     const auto pc = item.pc;
     auto &path = item.path;
+    const auto summary = summaries.find(pc->location_number);
+    if(summary != summaries.end())
+    {
+      if(observations)
+        record_path(observations->entries, pc, path);
+      for(const auto &symbol : summary->second.modified)
+        path.updates.set(
+          symbol,
+          side_effect_expr_nondett(symbol.type(), pc->source_location()));
+      for(const auto &exit : summary->second.exits)
+      {
+        auto next_path = path;
+        for(const auto &variable : exit.zero_values)
+          next_path.updates.set(variable, from_integer(0, variable.type()));
+        follow(exit.target, std::move(next_path), true_exprt());
+      }
+      continue;
+    }
+    if(pc->is_end_function())
+      continue;
     if(pc->is_goto())
     {
       const exprt guard = evaluate(pc->condition(), path);
@@ -223,9 +394,16 @@ void enumerate_paths(const loop_boundst &loop, single_loop_modelt &model)
     else
     {
       if(pc->is_decl() || pc->is_dead())
-        path.updates.erase(
-          pc->is_decl() ? pc->decl_symbol().identifier()
-                        : pc->dead_symbol().identifier());
+      {
+        const auto &symbol =
+          pc->is_decl() ? pc->decl_symbol() : pc->dead_symbol();
+        if(location && head_symbols.count(symbol))
+          path.updates.set(
+            symbol,
+            side_effect_expr_nondett(symbol.type(), pc->source_location()));
+        else
+          path.updates.erase(symbol.identifier());
+      }
       if(pc->is_assign())
       {
         const exprt value = evaluate(pc->assign_rhs(), path);
@@ -261,6 +439,197 @@ void enumerate_paths(const loop_boundst &loop, single_loop_modelt &model)
     }
   }
 }
+
+/// Move a cutpoint past a pure sequence of exit guards if the only way into
+/// the skipped prefix is through the original head.
+void collect_cutpoints(
+  const loop_regiont &region,
+  const std::set<unsigned> &jump_targets,
+  cutpointst &result)
+{
+  const auto &loop = region.bounds;
+  auto point = loop.head;
+  exprt::operandst guards;
+  exprt suggested_guard = true_exprt();
+  for(auto pc = loop.head; pc != loop.latch; ++pc)
+  {
+    if(pc != loop.head && jump_targets.count(pc->location_number))
+      break;
+    if(pc->is_skip() || pc->is_location())
+      continue;
+    if(
+      !pc->is_goto() || pc->condition().is_true() ||
+      pc->get_target()->location_number <= loop.latch->location_number ||
+      has_subexpr(pc->condition(), ID_side_effect))
+      break;
+    const auto next = std::next(pc);
+    if(jump_targets.count(next->location_number))
+    {
+      // It is still a useful invariant template, even when the next
+      // instruction has other predecessors and cannot be used here.
+      suggested_guard = boolean_negate(pc->condition());
+      break;
+    }
+    guards.push_back(boolean_negate(pc->condition()));
+    point = next;
+  }
+  const auto guard = conjunction(guards);
+  result.emplace(
+    point->location_number,
+    cutpointt{point, guard, conjunction(guard, suggested_guard)});
+  for(const auto &child : region.children)
+    collect_cutpoints(child, jump_targets, result);
+}
+
+/// Removing cutpoints must leave an acyclic graph. This guarantees that
+/// every infinite execution inside this region induces infinitely many steps.
+void check_cutpoints(
+  const goto_programt &body,
+  const loop_boundst &loop,
+  const cutpointst &cutpoints)
+{
+  auto internal = [&](pct pc)
+  { return loop.contains(pc) && !cutpoints.count(pc->location_number); };
+  std::map<unsigned, unsigned> indegree;
+  for(auto pc = loop.head; loop.contains(pc); ++pc)
+    if(internal(pc))
+    {
+      indegree.try_emplace(pc->location_number, 0);
+      for(auto next : body.get_successors(pc))
+        if(internal(next))
+          ++indegree[next->location_number];
+    }
+  std::vector<pct> pending;
+  for(auto pc = loop.head; loop.contains(pc); ++pc)
+    if(internal(pc) && indegree.at(pc->location_number) == 0)
+      pending.push_back(pc);
+  for(std::size_t i = 0; i < pending.size(); ++i)
+    for(auto next : body.get_successors(pending[i]))
+      if(internal(next) && --indegree.at(next->location_number) == 0)
+        pending.push_back(next);
+  if(pending.size() != indegree.size())
+    throw affluence_inconclusivet("cutpoints do not cover all loop cycles");
+}
+
+single_loop_modelt extract_cutpoint_model(
+  const goto_programt &body,
+  const loop_regiont &region,
+  const irep_idt &function,
+  const namespacet &ns,
+  const affluence_obligationst &solver)
+{
+  std::set<unsigned> jump_targets;
+  for(const auto &pc : body.instructions)
+    if(pc.is_goto())
+      jump_targets.insert(pc.get_target()->location_number);
+  cutpointst cutpoints;
+  collect_cutpoints(region, jump_targets, cutpoints);
+  check_cutpoints(body, region.bounds, cutpoints);
+
+  single_loop_modelt result;
+  result.has_loop = true;
+  for(const auto &entry : loop_variables(region.bounds, ns, true))
+    result.variables.push_back(entry.second);
+  result.control_location.emplace(
+    id2string(function) + "#cutpoint", unsignedbv_typet(32));
+  result.variables.push_back(*result.control_location);
+  std::vector<std::pair<unsigned, exprt>> guards;
+  for(const auto &point : cutpoints)
+  {
+    enumerate_paths_from(
+      region.bounds,
+      point.second.instruction,
+      point.second.guard,
+      {},
+      cutpoints,
+      result);
+    guards.emplace_back(point.first, point.second.suggested_guard);
+  }
+  // Region entry is through the outer head. Its possible shifted prefix
+  // contains only skips and guards that leave the entire region.
+  apply_cutpoint_facts(result, guards, cutpoints.begin()->first, solver);
+  return result;
+}
+
+single_loop_modelt extract_compositional_model(
+  const goto_programt &body,
+  const loop_regiont &region,
+  const namespacet &ns,
+  const affluence_obligationst &solver,
+  std::vector<single_loop_modelt> &obligations,
+  bool check_inner_entries,
+  const std::vector<iteration_patht> *arrivals,
+  const exprt &enclosing_fact,
+  loop_path_observationst &observations)
+{
+  loop_summariest summaries;
+  for(const auto &child : region.children)
+    summaries.emplace(
+      child.bounds.head->location_number,
+      summarize_loop(body, child.bounds, solver));
+
+  single_loop_modelt result;
+  result.has_loop = true;
+  const auto &loop = region.bounds;
+  for(const auto &entry : loop_variables(loop, ns))
+    result.variables.push_back(entry.second);
+  const cutpointst head{
+    {loop.head->location_number, {loop.head, true_exprt(), true_exprt()}}};
+  const auto enumerate = [&](loop_path_observationst *capture)
+  {
+    enumerate_paths_from(
+      loop, loop.head, true_exprt(), summaries, head, result, capture);
+  };
+  // Use conservative summaries when collecting arrivals or establishing
+  // induction. A refined exit summary may rely on these very facts.
+  enumerate(
+    check_inner_entries && (arrivals || !region.children.empty())
+      ? &observations
+      : nullptr);
+  if(arrivals)
+    apply_inner_entry_facts(result, *arrivals, enclosing_fact, solver);
+
+  bool summaries_refined = false;
+  for(const auto &child : region.children)
+  {
+    loop_path_observationst child_observations;
+    auto model = extract_compositional_model(
+      body,
+      child,
+      ns,
+      solver,
+      obligations,
+      check_inner_entries,
+      paths_at(observations.entries, child.bounds.head),
+      result.inner_entry_fact,
+      child_observations);
+    auto &summary = summaries.at(child.bounds.head->location_number);
+    if(!model.inner_entry_fact.is_true())
+      for(auto &exit : summary.exits)
+        if(const auto *paths = paths_at(child_observations.exits, exit.target))
+          for(const auto &zero :
+              verified_inner_exit_zeroes(model, *paths, solver))
+            if(
+              summary.modified.count(zero) &&
+              std::find(
+                exit.zero_values.begin(), exit.zero_values.end(), zero) ==
+                exit.zero_values.end())
+            {
+              exit.zero_values.push_back(zero);
+              summaries_refined = true;
+            }
+    obligations.push_back(std::move(model));
+  }
+  if(summaries_refined)
+  {
+    result.paths.clear();
+    result.overflow_cases.clear();
+    result.zero_divisor_cases.clear();
+    enumerate(nullptr);
+    restrict_to_loop_head_fact(result, result.inner_entry_fact);
+  }
+  return result;
+}
 } // namespace
 
 std::vector<single_loop_modelt> extract_affluence_loops(
@@ -268,7 +637,8 @@ std::vector<single_loop_modelt> extract_affluence_loops(
   const irep_idt &function,
   const affluence_obligationst &solver,
   fact_optionst options,
-  bool sequential)
+  bool sequential,
+  nested_loop_strategyt nested)
 {
   const auto it = model.goto_functions.function_map.find(function);
   if(
@@ -280,18 +650,38 @@ std::vector<single_loop_modelt> extract_affluence_loops(
   const auto &body = it->second.body;
   const namespacet ns(model.symbol_table);
   std::vector<single_loop_modelt> results;
-  for(const auto &loop : find_loops(body, sequential))
+  for(const auto &region :
+      find_loops(body, sequential, nested != nested_loop_strategyt::off))
   {
-    single_loop_modelt result;
-    result.has_loop = true;
-    for(const auto &entry : loop_variables(loop, ns))
-      result.variables.push_back(entry.second);
-    enumerate_paths(loop, result);
+    if(!region.children.empty() && nested == nested_loop_strategyt::cutpoints)
+    {
+      results.push_back(
+        extract_cutpoint_model(body, region, function, ns, solver));
+      continue;
+    }
+    loop_path_observationst observations;
+    auto result = extract_compositional_model(
+      body,
+      region,
+      ns,
+      solver,
+      results,
+      options.inner_entries,
+      nullptr,
+      true_exprt(),
+      observations);
     // The first loop has an acyclic prefix. Later loops are proved for
     // arbitrary head states, including all exits from preceding loops.
     if(results.empty())
       apply_loop_facts(
-        result, function, body, loop.head, loop.latch, ns, solver, options);
+        result,
+        function,
+        body,
+        region.bounds.head,
+        region.bounds.latch,
+        ns,
+        solver,
+        options);
     results.push_back(std::move(result));
   }
   return results;

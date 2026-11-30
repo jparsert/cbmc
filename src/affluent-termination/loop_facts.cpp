@@ -1,6 +1,8 @@
 #include "loop_facts.h"
 
+#include <util/arith_tools.h>
 #include <util/expr_util.h>
+#include <util/find_symbols.h>
 #include <util/namespace.h>
 #include <util/symbol.h>
 
@@ -8,6 +10,10 @@
 #include <analyses/interval_domain.h>
 
 #include "relations.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
 
 namespace
 {
@@ -204,11 +210,7 @@ bool apply_invariant(
       and_exprt(candidate, space.exact_step(p), violates_next));
   if(!solver.unsatisfiable(disjunction(violations)))
     return false;
-  for(auto &p : loop.paths)
-    p.guard = conjunction(candidate, p.guard);
-  for(auto *cases : {&loop.overflow_cases, &loop.zero_divisor_cases})
-    for(auto &failure : *cases)
-      failure = conjunction(candidate, failure);
+  restrict_to_loop_head_fact(loop, candidate);
   return true;
 }
 
@@ -417,4 +419,213 @@ void apply_loop_facts(
       loop.reachable_overflow_location =
         replay_overflow(body, head, latch, ns, solver);
   }
+}
+
+void apply_cutpoint_facts(
+  single_loop_modelt &loop,
+  const std::vector<std::pair<unsigned, exprt>> &guards,
+  unsigned entry,
+  const affluence_obligationst &solver)
+{
+  const auto &location = *loop.control_location;
+  const loop_relation_spacet space(loop.variables);
+  // The outer cutpoint is reached first, with arbitrary data satisfying
+  // its own guard. Propose no additional facts at that location.
+  std::set<exprt> templates;
+  for(const auto &guard : guards)
+    if(!guard.second.is_true() && templates.size() < 8)
+      templates.insert(guard.second);
+  if(templates.empty())
+    return;
+
+  std::map<unsigned, std::set<exprt>> candidates;
+  for(const auto &guard : guards)
+    if(guard.first != entry)
+    {
+      candidates[guard.first] = templates;
+      candidates[guard.first].erase(guard.second);
+    }
+
+  std::vector<exprt> steps;
+  for(const auto &path : loop.paths)
+    steps.push_back(space.exact_step(path));
+
+  // Eliminate failed candidates until all remaining facts are mutually
+  // inductive. After weakening a source, check its successors again.
+  bool changed;
+  do
+  {
+    changed = false;
+    for(std::size_t i = 0; i < loop.paths.size(); ++i)
+    {
+      const auto &edge = *loop.paths[i].cutpoint_edge;
+      if(edge.second == entry)
+        continue;
+      auto &target = candidates.at(edge.second);
+      const auto source = candidates.find(edge.first);
+      exprt::operandst premise{steps[i]};
+      if(source != candidates.end())
+        premise.insert(
+          premise.end(), source->second.begin(), source->second.end());
+      const auto enabled = conjunction(premise);
+      for(auto fact = target.begin(); fact != target.end();)
+        if(
+          solver.unsatisfiable(
+            and_exprt(enabled, not_exprt(space.post_value(*fact)))))
+          ++fact;
+        else
+        {
+          fact = target.erase(fact);
+          changed = true;
+        }
+    }
+  } while(changed);
+
+  exprt::operandst facts;
+  for(const auto &point : candidates)
+    if(!point.second.empty())
+      facts.push_back(implies_exprt(
+        equal_exprt(location, from_integer(point.first, location.type())),
+        conjunction(
+          exprt::operandst(point.second.begin(), point.second.end()))));
+  loop.relational_fact = conjunction(facts);
+  restrict_to_loop_head_fact(loop, loop.relational_fact);
+}
+
+void restrict_to_loop_head_fact(single_loop_modelt &loop, const exprt &fact)
+{
+  if(fact.is_true())
+    return;
+  for(auto &path : loop.paths)
+    path.guard = conjunction(fact, path.guard);
+  for(auto *failures : {&loop.overflow_cases, &loop.zero_divisor_cases})
+    for(auto &failure : *failures)
+      failure = conjunction(fact, failure);
+}
+
+namespace
+{
+void propose_inner_guards(
+  const exprt &expr,
+  const std::set<symbol_exprt> &variables,
+  std::set<exprt> &proposals)
+{
+  if(expr.id() == ID_and)
+  {
+    for(const auto &part : expr.operands())
+      propose_inner_guards(part, variables, proposals);
+    return;
+  }
+  if(proposals.size() >= 32 || expr.is_true() || expr.is_false())
+    return;
+  const auto symbols = find_symbols(expr);
+  if(
+    !symbols.empty() && std::all_of(
+                          symbols.begin(),
+                          symbols.end(),
+                          [&](const auto &v) { return variables.count(v); }))
+    proposals.insert(expr);
+}
+
+bool integer_variable(const symbol_exprt &variable)
+{
+  return variable.type().id() == ID_signedbv ||
+         variable.type().id() == ID_unsignedbv;
+}
+} // namespace
+
+void apply_inner_entry_facts(
+  single_loop_modelt &loop,
+  const std::vector<iteration_patht> &arrivals,
+  const exprt &enclosing_fact,
+  const affluence_obligationst &solver)
+{
+  if(arrivals.empty() || loop.variables.size() > 8)
+    return;
+  const loop_relation_spacet space(loop.variables);
+  const std::set<symbol_exprt> variables(
+    loop.variables.begin(), loop.variables.end());
+  std::set<exprt> proposals;
+  exprt::operandst entries, steps;
+  for(const auto &path : arrivals)
+  {
+    // The prefix's inputs and the child's arrival values must be distinct,
+    // even when they refer to the same C variable.
+    entries.push_back(space.exact_step(path));
+    propose_inner_guards(solver.simplify(path.guard), variables, proposals);
+  }
+  propose_inner_guards(enclosing_fact, variables, proposals);
+  for(std::size_t i = 0; i < loop.variables.size(); ++i)
+  {
+    const auto &x = loop.variables[i];
+    if(!integer_variable(x))
+      continue;
+    const auto zero = from_integer(0, x.type());
+    proposals.insert(greater_than_or_equal_exprt(x, zero));
+    proposals.insert(less_than_or_equal_exprt(x, zero));
+    for(std::size_t j = i + 1; j < loop.variables.size(); ++j)
+      if(x.type() == loop.variables[j].type())
+        proposals.insert(equal_exprt(x, loop.variables[j]));
+  }
+
+  const auto entry = conjunction(enclosing_fact, disjunction(entries));
+  exprt::operandst facts;
+  for(const auto &candidate : proposals)
+    if(
+      !solver.simplify(candidate).is_true() &&
+      solver.unsatisfiable(
+        and_exprt(entry, not_exprt(space.post_value(candidate)))))
+      facts.push_back(candidate);
+  if(facts.empty())
+    return;
+
+  for(const auto &path : loop.paths)
+    steps.push_back(space.exact_step(path));
+  const auto backedges = disjunction(steps);
+  // Start with all initiated facts and eliminate failures to a fixed point.
+  // Facts that need each other can survive when their conjunction is inductive.
+  std::size_t previous_size;
+  do
+  {
+    previous_size = facts.size();
+    const auto premise = conjunction(conjunction(facts), backedges);
+    facts.erase(
+      std::remove_if(
+        facts.begin(),
+        facts.end(),
+        [&](const auto &fact)
+        {
+          return !solver.unsatisfiable(
+            and_exprt(premise, not_exprt(space.post_value(fact))));
+        }),
+      facts.end());
+  } while(!facts.empty() && facts.size() != previous_size);
+
+  loop.inner_entry_fact = conjunction(facts);
+  restrict_to_loop_head_fact(loop, loop.inner_entry_fact);
+}
+
+std::vector<symbol_exprt> verified_inner_exit_zeroes(
+  const single_loop_modelt &loop,
+  const std::vector<iteration_patht> &exits,
+  const affluence_obligationst &solver)
+{
+  if(loop.inner_entry_fact.is_true() || exits.empty())
+    return {};
+  const loop_relation_spacet space(loop.variables);
+  exprt::operandst steps;
+  for(const auto &path : exits)
+    steps.push_back(space.exact_step(path));
+  const auto reachable_exit =
+    conjunction(loop.inner_entry_fact, disjunction(steps));
+  std::vector<symbol_exprt> zeroes;
+  for(const auto &variable : loop.variables)
+    if(
+      integer_variable(variable) &&
+      solver.unsatisfiable(and_exprt(
+        reachable_exit,
+        notequal_exprt(
+          space.post_value(variable), from_integer(0, variable.type())))))
+      zeroes.push_back(variable);
+  return zeroes;
 }

@@ -21,6 +21,7 @@ struct fact_optionst
   bool first_entry = false;
   bool relational = false;
   bool overflow_induction = false;
+  bool inner_entries = true;
 };
 
 /// The analysis cannot establish a verdict for this input.
@@ -35,29 +36,41 @@ struct iteration_patht
   // Both the guard and all right-hand sides refer to the loop-entry state.
   exprt guard = true_exprt();
   replace_symbolt updates;
+  // Source and destination in a model with explicit control locations.
+  std::optional<std::pair<unsigned, unsigned>> cutpoint_edge;
 };
 
 struct single_loop_modelt
 {
   std::vector<symbol_exprt> variables;
+  std::optional<symbol_exprt> control_location;
   std::vector<iteration_patht> paths;
   exprt::operandst overflow_cases;
   exprt::operandst zero_divisor_cases;
   exprt interval_fact = true_exprt();
   exprt relational_fact = true_exprt();
+  exprt inner_entry_fact = true_exprt();
   bool overflow_proved_by_induction = false;
   std::string reachable_overflow_location;
   bool no_first_backedge = false;
   bool has_loop = false;
 };
 
-/// Extract one transition system per disjoint loop in the selected function.
-/// An acyclic function yields no loop models.
+enum class nested_loop_strategyt
+{
+  off,
+  compositional,
+  cutpoints
+};
+
+/// Extract obligations for the selected function. Compositional models are
+/// returned inside out, and all must be proved before accepting the function.
 std::vector<single_loop_modelt> extract_affluence_loops(
   const goto_modelt &,
   const irep_idt &function,
   const affluence_obligationst &,
   fact_optionst options = {},
-  bool sequential = true);
+  bool sequential = true,
+  nested_loop_strategyt nested = nested_loop_strategyt::compositional);
 
 #endif

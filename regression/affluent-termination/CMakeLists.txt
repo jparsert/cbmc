@@ -15,7 +15,45 @@ affluence_case(acyclic 0 "TERMINATING" --function run)
 affluence_case(cycle 5 "no affluent ordering" --function run)
 affluence_case(continue 5 "UNKNOWN" --function run)
 affluence_case(wrap 5 "UNKNOWN" --function run)
-affluence_case(nested 5 "UNKNOWN" --function run)
+affluence_case(nested 0 "nested loop strategy: compositional" --function run --show-proof)
+function(nested_case name file entry strategy status pattern)
+  add_test(NAME affluent-termination-nested-${name}
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${file}.c"
+      "-DOPTIONS=--function;${entry};--nested-loops;${strategy};${ARGN}"
+      "-DEXPECTED_STATUS=${status}" "-DEXPECTED_OUTPUT=${pattern}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-nested-${name}
+    PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endfunction()
+nested_case(off nested run off 5 "nested or overlapping loops")
+foreach(strategy IN ITEMS compositional cutpoints)
+  nested_case(${strategy} nested run ${strategy} 0 "TERMINATING")
+  foreach(entry IN ITEMS inner_cycle outer_cycle early_exit_cycle)
+    nested_case(${strategy}-${entry} nested-cycles ${entry} ${strategy} 5
+      "UNKNOWN")
+  endforeach()
+  nested_case(${strategy}-invalidated-guard nested-cycles invalidated_guard
+    ${strategy} 5 "possible signed overflow")
+endforeach()
+nested_case(compositional-transitive nested run compositional 0
+  "transitive union: yes" --require-transitivity)
+nested_case(cutpoints-transitive nested-inner-progress run cutpoints 0
+  "transitive union: yes" --require-transitivity)
+nested_case(summary-exit-value nested-exit-value run compositional 0
+  "TERMINATING")
+nested_case(verified-entry-facts nested-entry-facts equal_counters compositional 0
+  "inner loop entry facts" --show-proof)
+nested_case(entry-facts-disabled nested-entry-facts equal_counters compositional 5
+  "possible signed overflow" --no-inner-entry-facts)
+nested_case(entry-bypass nested-entry-facts entry_bypass compositional 5
+  "possible signed overflow")
+nested_case(entry-not-inductive nested-entry-facts non_inductive compositional 5
+  "possible signed overflow")
+nested_case(summary-loses-progress nested-inner-progress run compositional 5
+  "UNKNOWN")
+nested_case(cutpoint-inner-progress nested-inner-progress run cutpoints 0
+  "transitive union: no" --check-transitivity)
 affluence_case(callee 5 "UNKNOWN" --function run)
 affluence_case(signed-overflow 5 "reachability unconfirmed" --function run)
 add_test(NAME affluent-termination-signed-wrap-exit

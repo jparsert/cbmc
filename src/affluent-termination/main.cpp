@@ -55,9 +55,9 @@ public:
     : parse_options_baset(
         "(function):(show-proof)(check-transitivity)(require-transitivity)("
         "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
-        "induction)(no-lexicographic)(no-path-"
+        "induction)(no-inner-entry-facts)(no-lexicographic)(no-path-"
         "generalization)(no-ranking-templates)(no-shortcut-repair)(no-inline-"
-        "helpers)(no-sequential-loops)(stats)("
+        "helpers)(no-sequential-loops)(nested-loops):(stats)("
         "signed-overflow):(version)(32)(64)",
         argc,
         argv,
@@ -80,12 +80,15 @@ public:
       << "  --no-relational-facts  disable relational facts for overflow "
          "checks\n"
       << "  --no-overflow-induction  disable two-step overflow induction\n"
+      << "  --no-inner-entry-facts  disable verified facts for compositional "
+         "inner loops\n"
       << "  --no-lexicographic   disable scalar lexicographic pairs\n"
       << "  --no-path-generalization  disable unbounded scalar path widening\n"
       << "  --no-ranking-templates  disable compound ranking templates\n"
       << "  --no-shortcut-repair  disable witness-guided shortcut synthesis\n"
       << "  --no-inline-helpers  disable direct helper inlining\n"
       << "  --no-sequential-loops  limit analysis to a single loop head\n"
+      << "  --nested-loops MODE  compositional (default), cutpoints, or off\n"
       << "  --stats               print synthesis counters and elapsed time\n"
       << "  --signed-overflow MODE  unknown (default) or wrap\n"
       << "  --32, --64            select CBMC's target word model\n"
@@ -114,13 +117,28 @@ public:
     }
 
     const auto function = cmdline.value_opt("function").value_or("main");
-    const auto overflow_mode = cmdline.value_opt("signed-overflow").value_or("unknown");
+    const auto nested_mode =
+      cmdline.value_opt("nested-loops").value_or("compositional");
+    nested_loop_strategyt nested = nested_loop_strategyt::compositional;
+    if(nested_mode == "off")
+      nested = nested_loop_strategyt::off;
+    else if(nested_mode == "cutpoints")
+      nested = nested_loop_strategyt::cutpoints;
+    else if(nested_mode != "compositional")
+    {
+      std::cerr << "Invalid --nested-loops mode. Use off, compositional, or "
+                   "cutpoints.\n";
+      return CPROVER_EXIT_USAGE_ERROR;
+    }
+    const auto overflow_mode =
+      cmdline.value_opt("signed-overflow").value_or("unknown");
     if(overflow_mode != "unknown" && overflow_mode != "wrap")
     {
       std::cerr << "Invalid --signed-overflow mode; use unknown or wrap\n";
       return CPROVER_EXIT_USAGE_ERROR;
     }
-    std::cout << "Arithmetic semantics: signed overflow " << overflow_mode << '\n';
+    std::cout << "Arithmetic semantics: signed overflow " << overflow_mode
+              << '\n';
     optionst options;
     if(cmdline.isset("function"))
       options.set_option("function", function);
@@ -160,13 +178,17 @@ public:
         // chosen wraparound interpretation; discard only arithmetic checks.
         for(auto &entry : model.goto_functions.function_map)
           for(auto &instruction : entry.second.body.instructions)
-            if(instruction.is_assert() &&
-               instruction.source_location().get_property_class() == "overflow")
+            if(
+              instruction.is_assert() &&
+              instruction.source_location().get_property_class() == "overflow")
             {
-              const auto comment = id2string(instruction.source_location().get_comment());
-              if(comment.find("arithmetic overflow on signed division") != 0 &&
-                 comment.find("result of signed mod is not representable") != 0)
-                instruction = goto_programt::make_skip(instruction.source_location());
+              const auto comment =
+                id2string(instruction.source_location().get_comment());
+              if(
+                comment.find("arithmetic overflow on signed division") != 0 &&
+                comment.find("result of signed mod is not representable") != 0)
+                instruction =
+                  goto_programt::make_skip(instruction.source_location());
             }
       }
       model.goto_functions.update();
@@ -177,8 +199,10 @@ public:
         {!cmdline.isset("no-interval-facts"),
          !cmdline.isset("no-first-entry"),
          !cmdline.isset("no-relational-facts"),
-         !cmdline.isset("no-overflow-induction")},
-        !cmdline.isset("no-sequential-loops"));
+         !cmdline.isset("no-overflow-induction"),
+         !cmdline.isset("no-inner-entry-facts")},
+        !cmdline.isset("no-sequential-loops"),
+        nested);
       if(loops.empty())
         loops.emplace_back();
 
@@ -194,6 +218,8 @@ public:
 
       std::cout << "TERMINATING " << function << '\n';
       const bool show = cmdline.isset("show-proof");
+      if(show && nested != nested_loop_strategyt::off)
+        std::cout << "nested loop strategy: " << nested_mode << '\n';
       for(std::size_t i = 0; i < loops.size(); ++i)
       {
         const auto &loop = loops[i];
@@ -203,8 +229,12 @@ public:
           std::cout << "loop-head interval: " << format(loop.interval_fact)
                     << '\n';
         if(show && !loop.relational_fact.is_true())
-          std::cout << "loop-head relational facts: "
+          std::cout << (loop.control_location ? "cutpoint invariants: "
+                                              : "loop-head relational facts: ")
                     << format(loop.relational_fact) << '\n';
+        if(show && !loop.inner_entry_fact.is_true())
+          std::cout << "inner loop entry facts: "
+                    << format(loop.inner_entry_fact) << '\n';
         if(loop.overflow_proved_by_induction)
           std::cout << "signed overflow ruled out by two-step induction"
                     << (loops.size() > 1 ? " in loop " + std::to_string(i + 1)
@@ -212,6 +242,9 @@ public:
                     << '\n';
         if(show && loop.no_first_backedge)
           std::cout << "no feasible first back edge\n";
+        if(show && loop.control_location)
+          std::cout << "cutpoint state: " << format(*loop.control_location)
+                    << " (GOTO location numbers)\n";
         print_certificate(loop, proofs[i], show);
       }
       print_stats();

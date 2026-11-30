@@ -4,8 +4,11 @@
 
 #include "affluence.h"
 
+#include <util/arith_tools.h>
+
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace
 {
@@ -15,7 +18,25 @@ struct ranked_patht
   exprt widened;
   exprt progress;
   exprt generalized;
+  std::optional<std::pair<unsigned, unsigned>> cutpoint_edge;
 };
+
+exprt cutpoint_at(const exprt &location, unsigned number)
+{
+  return equal_exprt(location, from_integer(number, location.type()));
+}
+
+exprt control_edge(
+  const std::optional<symbol_exprt> &location,
+  const ranked_patht &path,
+  const loop_relation_spacet &space)
+{
+  if(!location || !path.cutpoint_edge)
+    return true_exprt();
+  return conjunction(
+    cutpoint_at(*location, path.cutpoint_edge->first),
+    cutpoint_at(space.post_value(*location), path.cutpoint_edge->second));
+}
 
 /// Pick the first variable and direction that rank the entire path.
 std::optional<scalar_rankt> find_rank(
@@ -48,19 +69,60 @@ std::optional<std::vector<ranked_patht>> rank_paths(
   bool generalize)
 {
   std::vector<ranked_patht> result;
+  std::vector<std::pair<const iteration_patht *, exprt>> feasible;
+  std::map<unsigned, exprt::operandst> outgoing;
   for(const auto &path : loop.paths)
   {
     exprt exact = space.exact_step(path);
     if(solver.unsatisfiable(exact))
       continue;
+    if(path.cutpoint_edge)
+      outgoing[path.cutpoint_edge->first].push_back(exact);
+    feasible.emplace_back(&path, std::move(exact));
+  }
 
-    const auto rank = find_rank(loop.variables, exact, space, solver);
+  // Prefer a common rank across the exits of a cutpoint. Picking ranks
+  // independently can split paths that would compose under the same rank.
+  std::map<unsigned, scalar_rankt> source_ranks;
+  for(const auto &entry : outgoing)
+    if(entry.second.size() > 1)
+      if(
+        const auto rank =
+          find_rank(loop.variables, disjunction(entry.second), space, solver))
+        source_ranks.emplace(entry.first, *rank);
+
+  for(auto &step : feasible)
+  {
+    const auto &path = *step.first;
+    auto &exact = step.second;
+    const auto shared = path.cutpoint_edge
+                          ? source_ranks.find(path.cutpoint_edge->first)
+                          : source_ranks.end();
+    const auto rank = shared != source_ranks.end()
+                        ? std::optional<scalar_rankt>(shared->second)
+                        : find_rank(loop.variables, exact, space, solver);
     if(!rank)
     {
       auto progress = solver.synthesize_progress(exact, loop.variables, space);
       if(!progress)
         return {};
-      result.push_back({exact, *progress, *progress, exact});
+      result.push_back(
+        {exact, *progress, *progress, exact, path.cutpoint_edge});
+      result.back().widened = conjunction(
+        control_edge(loop.control_location, result.back(), space), *progress);
+      continue;
+    }
+    // A location rank already describes a move between fixed cutpoints.
+    if(
+      loop.control_location &&
+      loop.variables[rank->variable] == *loop.control_location)
+    {
+      result.push_back(
+        {exact,
+         exact,
+         space.strict_progress(*rank),
+         exact,
+         path.cutpoint_edge});
       continue;
     }
     exprt widened = space.widened_step(path, *rank);
@@ -77,7 +139,8 @@ std::optional<std::vector<ranked_patht>> rank_paths(
       {std::move(exact),
        std::move(widened),
        space.strict_progress(*rank),
-       std::move(generalized)});
+       std::move(generalized),
+       path.cutpoint_edge});
   }
   return result;
 }
@@ -369,6 +432,51 @@ std::optional<affluence_certificatet> common_rank_proof(
   return {};
 }
 
+/// Widen paths with the same source and rank into one relation. Its set of
+/// destinations stays explicit, so unrelated control edges cannot compose.
+std::vector<ranked_loop_relationt> cutpoint_rank_family(
+  const std::vector<ranked_patht> &paths,
+  const std::vector<symbol_exprt> &variables,
+  const symbol_exprt &location,
+  const loop_relation_spacet &space,
+  const affluence_obligationst &solver)
+{
+  std::map<std::pair<unsigned, exprt>, std::vector<const ranked_patht *>>
+    groups;
+  for(const auto &path : paths)
+    groups[{path.cutpoint_edge->first, path.progress}].push_back(&path);
+
+  std::vector<ranked_loop_relationt> family;
+  const auto next = space.post_value(location);
+  for(const auto &entry : groups)
+  {
+    const auto &progress = entry.first.second;
+    std::set<unsigned> destinations;
+    exprt::operandst targets, exact;
+    for(const auto *path : entry.second)
+    {
+      destinations.insert(path->cutpoint_edge->second);
+      exact.push_back(path->exact);
+    }
+    for(auto destination : destinations)
+      targets.push_back(cutpoint_at(next, destination));
+    exprt::operandst facts{
+      cutpoint_at(location, entry.first.first), disjunction(targets), progress};
+    // A control-only move must retain data that it leaves unchanged so
+    // that composing with it preserves a neighboring data rank.
+    const auto steps = disjunction(exact);
+    for(const auto &variable : variables)
+      if(variable != location)
+      {
+        const equal_exprt unchanged(space.post_value(variable), variable);
+        if(solver.unsatisfiable(and_exprt(steps, not_exprt(unchanged))))
+          facts.push_back(unchanged);
+      }
+    family.push_back({conjunction(facts), progress});
+  }
+  return family;
+}
+
 } // namespace
 
 static std::optional<affluence_certificatet> try_path_ranks(
@@ -402,6 +510,21 @@ static std::optional<affluence_certificatet> try_path_ranks(
     return *proof;
 
   std::vector<ranked_loop_relationt> family;
+  if(loop.control_location)
+  {
+    const auto grouped = cutpoint_rank_family(
+      paths, loop.variables, *loop.control_location, space, solver);
+    exprt::operandst clauses, steps;
+    for(const auto &candidate : grouped)
+      clauses.push_back(candidate.clause);
+    for(const auto &path : paths)
+      steps.push_back(path.exact);
+    if(!solver.unsatisfiable(
+         and_exprt(disjunction(steps), not_exprt(disjunction(clauses)))))
+      throw affluence_inconclusivet("cutpoint family failed coverage");
+    if(auto proof = check_family(grouped, space, solver, check_transitivity))
+      return *proof;
+  }
   for(const auto &path : paths)
     family.push_back({path.exact, path.progress});
 
@@ -444,7 +567,8 @@ static std::optional<affluence_certificatet> try_path_ranks(
   // Each retained fact holds on the exact step, so coverage is preserved.
   for(std::size_t i = 0; i < paths.size(); ++i)
   {
-    exprt::operandst facts{paths[i].progress};
+    exprt::operandst facts{
+      paths[i].progress, control_edge(loop.control_location, paths[i], space)};
     for(const auto &v : loop.variables)
     {
       if(v.type().id() != ID_signedbv && v.type().id() != ID_unsignedbv)
