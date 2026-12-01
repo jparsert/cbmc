@@ -91,6 +91,23 @@ If instead of the latest version, you would want to install a historic version, 
 can do so with a [homebrew tap](https://github.com/diffblue/homebrew-cbmc) that we
 maintain. Instructions for that are available in the [documentation](doc/ADR/homebrew_tap.md)
 
+## Build and run the affluence checker
+
+`affluent-termination` analyzes termination of sequential C functions.
+Install the [CBMC build prerequisites](COMPILING.md#building-using-cmake)
+and run these commands from the root of this CBMC checkout:
+
+```sh
+cmake -S . -B ../build -DWITH_JBMC=OFF -DWITH_MEMORY_ANALYZER=OFF
+cmake --build ../build --target affluent-termination --parallel 4
+../build/bin/affluent-termination regression/affluent-termination/main.c
+```
+
+The sample countdown reports `TERMINATING main`. To check your own program,
+pass its C source file and use `--function NAME` to select an entry point
+other than `main`. See the [tool README](src/affluent-termination/README.md)
+for proof output, CLI options, and regression commands.
+
 Report bugs
 ===========
 

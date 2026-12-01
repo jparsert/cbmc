@@ -7,22 +7,35 @@ solver. No unwinding bound is needed.
 
 ## Build and run
 
-Run these commands from the CBMC repository root with its usual CMake dependencies installed.
+Install the [CBMC build prerequisites](../../COMPILING.md#building-using-cmake).
+Run these commands from the CBMC repository root:
 
 ```sh
 cmake -S . -B ../build -DWITH_JBMC=OFF -DWITH_MEMORY_ANALYZER=OFF
-cmake --build ../build --target affluent-termination choice-obligations --parallel 4
-../build/bin/affluent-termination --function run --show-proof --check-transitivity \
-  regression/affluent-termination/alternating.c
-ctest --test-dir ../build -L affluent-termination --output-on-failure
+cmake --build ../build --target affluent-termination --parallel 4
+../build/bin/affluent-termination regression/affluent-termination/main.c
 ```
 
-A fresh configure uses CBMC's standard MiniSat download. This workspace's build
-was bootstrapped offline with the upstream MiniSat source tarball from a local
-CBMC build. The executable accepts `--32` and `--64` for experiments with
-different C data models. The default function is `main`. Exit status 0 means
+The sample countdown reports `TERMINATING main`. To select an entry point and
+inspect a certificate:
+
+```sh
+../build/bin/affluent-termination --function run --show-proof --check-transitivity \
+  regression/affluent-termination/alternating.c
+```
+
+A fresh configure uses CBMC's standard MiniSat download. The executable
+accepts `--32` and `--64` to select the C data model. Exit status 0 means
 `TERMINATING`, and 5 means `UNKNOWN`. Parser and command-line errors have
 separate CBMC exit codes.
+
+To build and run the regression suite:
+
+```sh
+cmake -S . -B ../build -Denable_cbmc_tests=ON
+cmake --build ../build --target affluent-termination choice-obligations --parallel 4
+ctest --test-dir ../build -L affluent-termination --output-on-failure
+```
 
 ## CLI reference
 
@@ -45,9 +58,25 @@ and affluence.
 | `--require-transitivity` | Accept only candidate unions that pass a direct transitivity check. This bypasses the affluence ordering search and its shortcut repair. Works with both nested strategies. |
 | `--check-transitivity` | Run a diagnostic transitivity check on each accepted union. The diagnostic can say `no` alongside `TERMINATING` when the default affluence check succeeds. In transitivity mode the proof already supplies this check. |
 | `--show-proof` | Print the accepted relations and their strict ranks, any accepted facts, and the cutpoint state when used. `#next` identifies a post-state variable. |
-| `--stats` | Print rank pairs tried, SAT calls, composition queries, cache hits, shortcut attempts, and elapsed analysis time. |
+| `--stats` | Print rank pairs tried, SAT calls, derived rank queries, path splits, composition queries, cache hits, shortcut attempts, and elapsed analysis time. |
+| `--iterative-ranking-seconds N` | After the fast search, explore increasingly deep ranking expressions until a proof, exhaustion, or the analysis deadline. The default budget is 30 seconds. Use 0 to disable iterative ranking, or 1 to 86400 to set the budget. |
 | `--version` | Print the CBMC build version. |
 | `--help`, `-h`, `-?` | Print command-line help. |
+
+For example, from the CBMC repository root, run an analysis with 32-bit
+signed `int` wraparound using:
+
+```sh
+../build/bin/affluent-termination --64 --signed-overflow wrap \
+  regression/affluent-termination/main.c
+```
+
+In wraparound mode, signed addition, subtraction, multiplication and unary
+negation use the low bits of the result at the expression's width. Thus
+`INT_MAX + 1` becomes `INT_MIN` for a 32-bit `int`. This is a selected
+machine arithmetic model; standard C treats signed overflow as undefined.
+Division by zero and the signed minimum divided by or taken modulo `-1`
+remain checked. The selected mode appears in the output.
 
 The following fact providers and search steps are enabled by default. Use
 these switches to compare their effect on coverage and solver cost.
@@ -59,8 +88,10 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-relational-facts` | Skip the overflow fallback that checks relations between same-typed integer variables at the first loop head. Cutpoint invariants use a separate check. |
 | `--no-overflow-induction` | Skip the two-step proof of signed-overflow freedom. |
 | `--no-inner-entry-facts` | Analyze compositional inner loops from arbitrary head states. This also disables exit refinements based on verified inner-loop facts. |
-| `--no-lexicographic` | Skip the fallback search over pairs of distinct scalar ranks. |
+| `--no-supporting-invariants` | Disable the general loop-head supporting-invariant search. Other fact providers can still establish invariants. |
+| `--no-lexicographic` | Skip the fallback search over scalar pairs and lexicographic pairs involving program-derived rank terms. |
 | `--no-path-generalization` | Skip the extra path families that permit any strict progress in the ranked variable. Bounded path widening still applies. |
+| `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for modeled self-loops. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
 | `--no-shortcut-repair` | Skip attempts to repair an affluence ordering cycle by adding ranked singleton shortcuts from composition witnesses. |
 
@@ -75,6 +106,43 @@ affluence and transitivity checks on the same cutpoint model:
 ```
 
 ## Proof search
+
+| Stage | Implementation |
+|---|---|
+| Find loop regions and paths | [loop_model.cpp](loop_model.cpp) extracts guarded updates between loop heads or cutpoints. [loop_facts.cpp](loop_facts.cpp) checks supporting invariants. |
+| Build relations from paths | [relations.cpp](relations.cpp) encodes guards and equalities between incoming and outgoing states. |
+| Find and check ranks | [relation_synthesis.cpp](relation_synthesis.cpp) enumerates sums, differences, and registered templates. [ranking_synthesis.cpp](ranking_synthesis.cpp) generates and checks program-derived and depth-indexed terms. |
+| Widen relations and assemble families | `loop_relation_spacet::widened_step` and `generalized_step` in [relations.cpp](relations.cpp) relax scalar updates. `try_path_ranks` and `try_iterative_ranking` in [affluence.cpp](affluence.cpp) assemble exact and widened clauses. |
+| Check composition | `check_family` in [affluence.cpp](affluence.cpp) runs the selected affluence or direct transitivity check. |
+
+### Iterative deepening
+
+```sh
+../build/bin/affluent-termination --iterative-ranking-seconds 300 --stats input.c
+```
+
+The fast search runs first. The iterative fallback starts with integer
+variables and typed constants zero and one at depth zero. Each new depth
+adds addition, subtraction, bitwise AND, and conditional expressions using
+the available source predicates. It keeps distinct simplified expressions,
+checks both rank directions, and tries families formed from the verified
+per-path ranks before advancing to the next depth. For each path it can
+keep the exact clause or widen it to strict progress with any necessary
+cutpoint constraints. A rank covering the whole loop can also serve as a
+single clause. Both proof modes use this grammar and family enumeration.
+This is exhaustive within the stated grammar and family shapes at each
+completed depth. The fast search separately supplies lexicographic ranks
+and other templates.
+
+The deadline is shared across the function's loop proofs and is checked
+between candidates. An in-flight SAT query can finish past it. For a hard
+process limit, use an external timeout. If the search reaches its deadline,
+it reports `UNKNOWN (iterative ranking time budget exhausted)`. Unsupported
+input, unresolved arithmetic checks, or an unremoved modeled self-loop
+can return earlier. Statistics report the number of terms tried and the
+deepest layer entered, including a partially searched final layer.
+
+### Fast search
 
 1. **Extract one iteration per loop.** After expanding supported helpers,
    `loop_model.cpp` groups backward edges by target and checks that their
@@ -106,6 +174,31 @@ affluence and transitivity checks on the same cutpoint model:
    See the [project README](../../../README.md#how-we-find-the-order-for-the-affluence-list)
    for pseudocode and cache rules.
 
+### Rank refinement
+
+When the initial search fails, `ranking_synthesis.cpp` proposes terms from
+guards and updates. Its generator list, `term_generators`, is the place to
+add new term shapes. The current generators extract differences between
+compared expressions and bit projections such as `x & 1u`. The search
+checks strict progress on each proposed term, then tries lexicographic
+pairs that include a derived term. The same SAT check verifies every
+candidate over the complete relation it must rank.
+
+If a whole path still has no rank, the analyzer tries dividing it into
+states that satisfy a predicate and states that do not. Predicates come
+from branch conditions, conditional expressions, and signs. It verifies
+both ranks and checks that the two parts still cover the original path.
+For a modeled self-loop, it can first try eliminating unreachable states
+with guard facts and equalities checked on entry and every back edge.
+This refinement requires a model of first arrival at the loop head, which
+is currently available for the first loop when it has no inner loops.
+
+The fallback considers up to 24 derived expressions and eight split
+predicates. It uses at most 96 derived rank queries per rank search and
+192 per pass over a loop model. A failed search can report a modeled
+self-loop, a path for which it found no rank, or a family for which
+composition failed. A modeled self-loop may be unreachable.
+
 `--show-proof` prints the clauses in proof order, with their strict progress
 conditions. `--check-transitivity` separately tests the full union of that
 certificate, including self-compositions and both orders of every pair.
@@ -117,6 +210,17 @@ to neither clause. That explains the output `TERMINATING run` and
 `transitive union: no` on the very same certificate.
 
 ## Loop facts and ablation
+
+The general supporting-invariant search is implemented by
+`collect_supporting_invariants` in [loop_facts.cpp](loop_facts.cpp), called
+from `apply_loop_facts` for the first loop when an acyclic entry model is
+available. It proposes integer comparisons with zero and pairwise relations
+between same-typed variables. SAT checks each proposal at entry, then
+iteratively removes facts that are not preserved by every modeled back edge
+under the conjunction of the remaining facts. It applies the resulting
+invariant to transitions and arithmetic checks. `--show-proof` prints it;
+`--no-supporting-invariants` disables this provider. The search is limited
+to eight loop variables.
 
 Both providers are enabled by default. Use the same flags with either
 affluence or `--require-transitivity`. Pass `--show-proof` to print the

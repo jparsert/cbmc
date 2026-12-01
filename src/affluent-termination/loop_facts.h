@@ -9,8 +9,8 @@
 class affluence_obligationst;
 class namespacet;
 
-/// The shared prefix model is used for initiation checks. Only interval
-/// invariants may restrict subsequent iterations.
+/// Use the prefix to check first arrival and initiate loop-head invariants.
+/// Retain the entry model for ranking refinement when enabled.
 void apply_loop_facts(
   single_loop_modelt &,
   const irep_idt &function,
@@ -43,5 +43,11 @@ std::vector<symbol_exprt> verified_inner_exit_zeroes(
 
 /// Restrict transitions and arithmetic failures to a verified head invariant.
 void restrict_to_loop_head_fact(single_loop_modelt &, const exprt &);
+
+/// Remove unreachable modeled states by proving additional head invariants.
+/// Returns the conjunction of added facts, or true when none were proved.
+exprt refine_ranking_invariant(
+  single_loop_modelt &,
+  const affluence_obligationst &);
 
 #endif

@@ -6,6 +6,9 @@
 
 #include <util/arith_tools.h>
 
+#include "loop_facts.h"
+#include "ranking_synthesis.h"
+
 #include <algorithm>
 #include <map>
 #include <set>
@@ -38,25 +41,54 @@ exprt control_edge(
     cutpoint_at(space.post_value(*location), path.cutpoint_edge->second));
 }
 
-/// Pick the first variable and direction that rank the entire path.
-std::optional<scalar_rankt> find_rank(
-  const std::vector<symbol_exprt> &variables,
-  const exprt &exact,
+ranked_patht ranked_clause(
+  const single_loop_modelt &loop,
+  const iteration_patht &path,
   const loop_relation_spacet &space,
-  const affluence_obligationst &solver)
+  const exprt &exact,
+  const exprt &progress)
 {
-  for(std::size_t i = 0; i < variables.size(); ++i)
+  ranked_patht result{exact, progress, progress, exact, path.cutpoint_edge};
+  result.widened =
+    conjunction(control_edge(loop.control_location, result, space), progress);
+  return result;
+}
+
+/// Split only at a source-state predicate. Independently rank each feasible
+/// part and check that dropping infeasible parts has preserved coverage.
+std::vector<ranked_patht> rank_split(
+  const single_loop_modelt &loop,
+  const iteration_patht &path,
+  const loop_relation_spacet &space,
+  const affluence_obligationst &solver,
+  const path_ranking_synthesist &extended,
+  const exprt &exact)
+{
+  for(const auto &predicate : extended.split_predicates())
   {
-    const auto &type = variables[i].type().id();
-    if(type != ID_signedbv && type != ID_unsignedbv)
+    const auto taken = and_exprt(exact, predicate);
+    const auto skipped = and_exprt(exact, not_exprt(predicate));
+    if(solver.unsatisfiable(taken) || solver.unsatisfiable(skipped))
       continue;
-    for(bool increasing : {false, true})
+    std::vector<ranked_patht> parts;
+    for(const auto *part : {&taken, &skipped})
     {
-      const scalar_rankt candidate{i, increasing};
-      if(
-        solver.unsatisfiable(
-          and_exprt(exact, not_exprt(space.strict_progress(candidate)))))
-        return candidate;
+      const auto scalar =
+        find_scalar_rank(loop.variables, *part, space, solver);
+      auto progress = scalar
+                        ? std::optional<exprt>(space.strict_progress(*scalar))
+                        : extended.find_progress(*part);
+      if(!progress)
+        break;
+      parts.push_back(ranked_clause(loop, path, space, *part, *progress));
+    }
+    if(
+      parts.size() == 2 &&
+      solver.unsatisfiable(
+        and_exprt(exact, not_exprt(or_exprt(parts[0].exact, parts[1].exact)))))
+    {
+      ++solver.split_paths;
+      return parts;
     }
   }
   return {};
@@ -66,8 +98,11 @@ std::optional<std::vector<ranked_patht>> rank_paths(
   const single_loop_modelt &loop,
   const loop_relation_spacet &space,
   const affluence_obligationst &solver,
-  bool generalize)
+  bool generalize,
+  const path_ranking_synthesist *extended,
+  bool &unranked)
 {
+  unranked = false;
   std::vector<ranked_patht> result;
   std::vector<std::pair<const iteration_patht *, exprt>> feasible;
   std::map<unsigned, exprt::operandst> outgoing;
@@ -87,8 +122,8 @@ std::optional<std::vector<ranked_patht>> rank_paths(
   for(const auto &entry : outgoing)
     if(entry.second.size() > 1)
       if(
-        const auto rank =
-          find_rank(loop.variables, disjunction(entry.second), space, solver))
+        const auto rank = find_scalar_rank(
+          loop.variables, disjunction(entry.second), space, solver))
         source_ranks.emplace(entry.first, *rank);
 
   for(auto &step : feasible)
@@ -98,18 +133,30 @@ std::optional<std::vector<ranked_patht>> rank_paths(
     const auto shared = path.cutpoint_edge
                           ? source_ranks.find(path.cutpoint_edge->first)
                           : source_ranks.end();
-    const auto rank = shared != source_ranks.end()
-                        ? std::optional<scalar_rankt>(shared->second)
-                        : find_rank(loop.variables, exact, space, solver);
+    const auto rank =
+      shared != source_ranks.end()
+        ? std::optional<scalar_rankt>(shared->second)
+        : find_scalar_rank(loop.variables, exact, space, solver);
     if(!rank)
     {
       auto progress = solver.synthesize_progress(exact, loop.variables, space);
+      if(!progress && extended)
+        progress = extended->find_progress(exact);
       if(!progress)
-        return {};
-      result.push_back(
-        {exact, *progress, *progress, exact, path.cutpoint_edge});
-      result.back().widened = conjunction(
-        control_edge(loop.control_location, result.back(), space), *progress);
+      {
+        auto parts = extended
+                       ? rank_split(loop, path, space, solver, *extended, exact)
+                       : std::vector<ranked_patht>{};
+        if(parts.empty())
+        {
+          unranked = true;
+          return {};
+        }
+        for(auto &part : parts)
+          result.push_back(std::move(part));
+        continue;
+      }
+      result.push_back(ranked_clause(loop, path, space, exact, *progress));
       continue;
     }
     // A location rank already describes a move between fixed cutpoints.
@@ -479,11 +526,9 @@ std::vector<ranked_loop_relationt> cutpoint_rank_family(
 
 } // namespace
 
-static std::optional<affluence_certificatet> try_path_ranks(
+static void check_arithmetic(
   const single_loop_modelt &loop,
-  const affluence_obligationst &solver,
-  bool check_transitivity,
-  affluence_search_optionst options)
+  const affluence_obligationst &solver)
 {
   if(
     !loop.zero_divisor_cases.empty() &&
@@ -499,10 +544,19 @@ static std::optional<affluence_certificatet> try_path_ranks(
     !solver.unsatisfiable(disjunction(loop.overflow_cases)))
     throw affluence_inconclusivet(
       "possible signed overflow in the loop model, reachability unconfirmed");
+}
 
-  const loop_relation_spacet space(loop.variables);
-  const auto ranked =
-    rank_paths(loop, space, solver, options.path_generalization);
+static std::optional<affluence_certificatet> try_path_ranks(
+  const single_loop_modelt &loop,
+  const affluence_obligationst &solver,
+  const loop_relation_spacet &space,
+  bool check_transitivity,
+  affluence_search_optionst options,
+  const path_ranking_synthesist *extended,
+  bool &unranked)
+{
+  const auto ranked = rank_paths(
+    loop, space, solver, options.path_generalization, extended, unranked);
   if(!ranked)
     return {};
   const auto &paths = *ranked;
@@ -650,20 +704,14 @@ std::optional<affluence_certificatet> check_rank_pair(
     {{first, first}, {guarded, second}}, space, solver, check_transitivity);
 }
 
-affluence_certificatet prove_by_affluence(
+static std::optional<affluence_certificatet> try_global_rank_pairs(
   const single_loop_modelt &loop,
   const affluence_obligationst &solver,
+  const loop_relation_spacet &space,
+  const exprt &steps,
   bool check_transitivity,
   affluence_search_optionst options)
 {
-  if(auto proof = try_path_ranks(loop, solver, check_transitivity, options))
-    return *proof;
-
-  const loop_relation_spacet space(loop.variables);
-  exprt::operandst paths;
-  for(const auto &path : loop.paths)
-    paths.push_back(space.exact_step(path));
-  const exprt steps = disjunction(paths);
   // Scalar pairs need no compound expression templates. Try independently
   // chosen directions because a reset can accompany progress in either order.
   if(options.lexicographic && loop.variables.size() <= 8)
@@ -701,6 +749,223 @@ affluence_certificatet prove_by_affluence(
               steps, primary, secondary, space, solver, check_transitivity))
             return *proof;
 
+  return {};
+}
+
+namespace
+{
+struct rank_search_resultt
+{
+  std::optional<affluence_certificatet> proof;
+  bool unranked_path;
+  bool modeled_self_loop;
+};
+
+std::optional<affluence_certificatet> try_iterative_ranking(
+  const single_loop_modelt &loop,
+  const affluence_obligationst &solver,
+  bool check_transitivity,
+  rank_deadlinet deadline)
+{
+  const auto expired = [&]
+  { return std::chrono::steady_clock::now() >= deadline; };
+  const loop_relation_spacet space(loop.variables);
+  std::vector<const iteration_patht *> paths;
+  exprt::operandst exact;
+  for(const auto &path : loop.paths)
+  {
+    if(expired())
+      return {};
+    auto step = space.exact_step(path);
+    if(!solver.unsatisfiable(step))
+    {
+      paths.push_back(&path);
+      exact.push_back(std::move(step));
+    }
+  }
+  const auto steps = disjunction(exact);
+  std::optional<affluence_certificatet> proof;
+  std::vector<std::vector<ranked_loop_relationt>> candidates(paths.size());
+  const auto visit = [&](const exprt &term)
+  {
+    for(const auto &order : {ID_lt, ID_gt})
+    {
+      if(expired())
+        return false;
+      const binary_relation_exprt progress(space.post_value(term), order, term);
+      if(solver.unsatisfiable(and_exprt(steps, not_exprt(progress))))
+      {
+        proof = check_family(
+          {{progress, progress}}, space, solver, check_transitivity);
+        if(proof)
+          return true;
+      }
+      for(std::size_t i = 0; i < exact.size() && !expired(); ++i)
+        if(solver.unsatisfiable(and_exprt(exact[i], not_exprt(progress))))
+        {
+          const auto ranked =
+            ranked_clause(loop, *paths[i], space, exact[i], progress);
+          candidates[i].push_back({ranked.widened, progress});
+        }
+    }
+    return false;
+  };
+  std::vector<ranked_loop_relationt> family;
+  using choice_t = std::pair<std::size_t, bool>;
+  std::vector<choice_t> choices;
+  std::set<std::vector<choice_t>> tried;
+  composition_cachet cache;
+  const auto combine = [&](const auto &self, std::size_t i) -> bool
+  {
+    if(expired())
+      return false;
+    if(i == candidates.size())
+    {
+      if(tried.insert(choices).second)
+        proof = check_family(family, space, solver, check_transitivity, &cache);
+      return proof.has_value();
+    }
+    for(std::size_t j = 0; j < candidates[i].size() && !expired(); ++j)
+      for(bool widened : {false, true})
+      {
+        if(j != 0 && !widened)
+          continue;
+        const auto &candidate = candidates[i][j];
+        family.push_back(
+          widened ? candidate
+                  : ranked_loop_relationt{exact[i], candidate.progress});
+        // The exact clause is identical for every rank. Its rank is still
+        // checked when the candidate is admitted.
+        choices.emplace_back(widened ? j : 0, widened);
+        if(self(self, i + 1))
+          return true;
+        choices.pop_back();
+        family.pop_back();
+        if(expired())
+          return false;
+      }
+    return false;
+  };
+  const auto finish_layer = [&]
+  {
+    return std::all_of(
+             candidates.begin(),
+             candidates.end(),
+             [](const auto &path) { return !path.empty(); }) &&
+           combine(combine, 0);
+  };
+  enumerate_rank_terms(loop, space, solver, deadline, visit, finish_layer);
+  return proof;
+}
+
+rank_search_resultt search_for_certificate(
+  const single_loop_modelt &loop,
+  const affluence_obligationst &solver,
+  bool check_transitivity,
+  affluence_search_optionst options)
+{
+  const loop_relation_spacet space(loop.variables);
+  bool unranked = false;
+  if(
+    auto proof = try_path_ranks(
+      loop, solver, space, check_transitivity, options, nullptr, unranked))
+    return {std::move(proof), false, false};
+
+  exprt::operandst paths;
+  for(const auto &path : loop.paths)
+    paths.push_back(space.exact_step(path));
+  const auto steps = disjunction(paths);
+  if(
+    auto proof = try_global_rank_pairs(
+      loop, solver, space, steps, check_transitivity, options))
+    return {std::move(proof), false, false};
+
+  if(unranked)
+  {
+    // Every strict rank rejects an identity transition. A model witness
+    // may be unreachable, so the caller can try a verified invariant.
+    exprt::operandst identity{steps};
+    for(const auto &v : loop.variables)
+      identity.emplace_back(equal_exprt(v, space.post_value(v)));
+    if(!solver.unsatisfiable(conjunction(identity)))
+      return {{}, true, true};
+  }
+  if(options.path_rank_refinement)
+  {
+    const path_ranking_synthesist extended(
+      loop, space, solver, options.lexicographic);
+    if(auto progress = extended.find_progress(steps))
+      if(
+        auto proof = check_family(
+          {{*progress, *progress}}, space, solver, check_transitivity))
+        return {std::move(proof), false, false};
+    if(unranked)
+      if(
+        auto proof = try_path_ranks(
+          loop,
+          solver,
+          space,
+          check_transitivity,
+          options,
+          &extended,
+          unranked))
+        return {std::move(proof), false, false};
+  }
+  return {{}, unranked, false};
+}
+} // namespace
+
+affluence_certificatet prove_by_affluence(
+  const single_loop_modelt &loop,
+  const affluence_obligationst &solver,
+  bool check_transitivity,
+  affluence_search_optionst options)
+{
+  check_arithmetic(loop, solver);
+  auto result =
+    search_for_certificate(loop, solver, check_transitivity, options);
+  if(result.proof)
+    return std::move(*result.proof);
+  std::optional<single_loop_modelt> refined;
+  exprt invariant = true_exprt();
+  if(
+    options.path_rank_refinement && result.modeled_self_loop &&
+    loop.ranking_entry_states)
+  {
+    refined = loop;
+    invariant = refine_ranking_invariant(*refined, solver);
+    if(!invariant.is_true())
+    {
+      result =
+        search_for_certificate(*refined, solver, check_transitivity, options);
+      if(result.proof)
+      {
+        result.proof->ranking_invariant = invariant;
+        return std::move(*result.proof);
+      }
+    }
+  }
+  if(result.modeled_self_loop)
+    throw affluence_inconclusivet(
+      "modeled self-loop, reachability unconfirmed");
+  if(options.iterative_rank_deadline)
+  {
+    if(
+      auto proof = try_iterative_ranking(
+        refined ? *refined : loop,
+        solver,
+        check_transitivity,
+        *options.iterative_rank_deadline))
+    {
+      proof->ranking_invariant = invariant;
+      return std::move(*proof);
+    }
+    if(std::chrono::steady_clock::now() >= *options.iterative_rank_deadline)
+      throw affluence_inconclusivet("iterative ranking time budget exhausted");
+  }
+  if(result.unranked_path)
+    throw affluence_inconclusivet("no rank found for a feasible path");
   throw affluence_inconclusivet(
-    "no affluent ordering for the candidate families");
+    solver.transitive_only ? "no transitive union for the candidate families"
+                           : "no affluent ordering for the candidate families");
 }

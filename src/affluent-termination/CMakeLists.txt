@@ -2,6 +2,7 @@ add_library(affluent-termination-lib
   inline_helpers.cpp
   loop_facts.cpp
   loop_model.cpp
+  ranking_synthesis.cpp
   relation_synthesis.cpp
   relations.cpp
   affluence.cpp)

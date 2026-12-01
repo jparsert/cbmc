@@ -20,6 +20,7 @@
 #include "affluence.h"
 #include "inline_helpers.h"
 
+#include <charconv>
 #include <chrono>
 #include <iostream>
 
@@ -55,10 +56,12 @@ public:
     : parse_options_baset(
         "(function):(show-proof)(check-transitivity)(require-transitivity)("
         "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
-        "induction)(no-inner-entry-facts)(no-lexicographic)(no-path-"
-        "generalization)(no-ranking-templates)(no-shortcut-repair)(no-inline-"
+        "induction)(no-inner-entry-facts)(no-supporting-invariants)(no-"
+        "lexicographic)(no-path-"
+        "generalization)(no-path-rank-refinement)(no-ranking-templates)"
+        "(no-shortcut-repair)(no-inline-"
         "helpers)(no-sequential-loops)(nested-loops):(stats)("
-        "signed-overflow):(version)(32)(64)",
+        "signed-overflow):(iterative-ranking-seconds):(version)(32)(64)",
         argc,
         argv,
         "affluent-termination")
@@ -80,16 +83,21 @@ public:
       << "  --no-relational-facts  disable relational facts for overflow "
          "checks\n"
       << "  --no-overflow-induction  disable two-step overflow induction\n"
+      << "  --no-supporting-invariants  disable loop-head fact search\n"
       << "  --no-inner-entry-facts  disable verified facts for compositional "
          "inner loops\n"
       << "  --no-lexicographic   disable scalar lexicographic pairs\n"
       << "  --no-path-generalization  disable unbounded scalar path widening\n"
+      << "  --no-path-rank-refinement  disable derived ranks and path "
+         "refinement\n"
       << "  --no-ranking-templates  disable compound ranking templates\n"
       << "  --no-shortcut-repair  disable witness-guided shortcut synthesis\n"
       << "  --no-inline-helpers  disable direct helper inlining\n"
       << "  --no-sequential-loops  limit analysis to a single loop head\n"
       << "  --nested-loops MODE  compositional (default), cutpoints, or off\n"
       << "  --stats               print synthesis counters and elapsed time\n"
+      << "  --iterative-ranking-seconds N  analysis budget in seconds (default: 30, "
+         "0 disables iterative ranking)\n"
       << "  --signed-overflow MODE  unknown (default) or wrap\n"
       << "  --32, --64            select CBMC's target word model\n"
       << "  --version             print the CBMC version\n";
@@ -117,6 +125,21 @@ public:
     }
 
     const auto function = cmdline.value_opt("function").value_or("main");
+    unsigned iterative_seconds = 30;
+    if(const auto value = cmdline.value_opt("iterative-ranking-seconds"))
+    {
+      const auto end = value->data() + value->size();
+      const auto result =
+        std::from_chars(value->data(), end, iterative_seconds);
+      if(
+        result.ec != std::errc{} || result.ptr != end ||
+        iterative_seconds > 86400)
+      {
+        std::cerr
+          << "Provide 0 to 86400 seconds for --iterative-ranking-seconds.\n";
+        return CPROVER_EXIT_USAGE_ERROR;
+      }
+    }
     const auto nested_mode =
       cmdline.value_opt("nested-loops").value_or("compositional");
     nested_loop_strategyt nested = nested_loop_strategyt::compositional;
@@ -156,6 +179,11 @@ public:
       if(cmdline.isset("stats"))
         std::cout << "rank pairs tried: " << solver.rank_pairs_tried
                   << ", SAT calls: " << solver.sat_queries
+                  << ", derived rank queries: " << solver.derived_rank_queries
+                  << ", split paths: " << solver.split_paths
+                  << ", iterative rank terms: " << solver.iterative_rank_terms
+                  << ", iterative rank depth reached: "
+                  << solver.iterative_rank_depth
                   << ", composition queries: " << solver.composition_queries
                   << ", composition cache hits: "
                   << solver.composition_cache_hits
@@ -200,7 +228,9 @@ public:
          !cmdline.isset("no-first-entry"),
          !cmdline.isset("no-relational-facts"),
          !cmdline.isset("no-overflow-induction"),
-         !cmdline.isset("no-inner-entry-facts")},
+         !cmdline.isset("no-inner-entry-facts"),
+         !cmdline.isset("no-path-rank-refinement"),
+         !cmdline.isset("no-supporting-invariants")},
         !cmdline.isset("no-sequential-loops"),
         nested);
       if(loops.empty())
@@ -210,7 +240,12 @@ public:
         !cmdline.isset("no-lexicographic"),
         !cmdline.isset("no-path-generalization"),
         !cmdline.isset("no-ranking-templates"),
-        !cmdline.isset("no-shortcut-repair")};
+        !cmdline.isset("no-shortcut-repair"),
+        !cmdline.isset("no-path-rank-refinement"),
+        iterative_seconds
+          ? std::optional<std::chrono::steady_clock::time_point>(
+              start + std::chrono::seconds(iterative_seconds))
+          : std::nullopt};
       std::vector<affluence_certificatet> proofs;
       for(const auto &loop : loops)
         proofs.push_back(prove_by_affluence(
@@ -235,6 +270,12 @@ public:
         if(show && !loop.inner_entry_fact.is_true())
           std::cout << "inner loop entry facts: "
                     << format(loop.inner_entry_fact) << '\n';
+        if(show && !loop.supporting_fact.is_true())
+          std::cout << "supporting invariants: " << format(loop.supporting_fact)
+                    << '\n';
+        if(show && !proofs[i].ranking_invariant.is_true())
+          std::cout << "ranking invariant: "
+                    << format(proofs[i].ranking_invariant) << '\n';
         if(loop.overflow_proved_by_induction)
           std::cout << "signed overflow ruled out by two-step induction"
                     << (loops.size() > 1 ? " in loop " + std::to_string(i + 1)

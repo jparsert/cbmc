@@ -1,3 +1,8 @@
+# Keep fast-search regressions independent of the iterative fallback.
+list(FIND OPTIONS "--iterative-ranking-seconds" iterative_option)
+if(NOT USE_DEFAULT_ITERATIVE_RANKING AND iterative_option EQUAL -1)
+  list(APPEND OPTIONS --iterative-ranking-seconds 0)
+endif()
 execute_process(COMMAND "${TOOL}" ${OPTIONS} "${INPUT}"
   RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE diagnostics)
 if(KNOWN_NONTERMINATING)

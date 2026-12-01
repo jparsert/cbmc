@@ -22,6 +22,8 @@ struct fact_optionst
   bool relational = false;
   bool overflow_induction = false;
   bool inner_entries = true;
+  bool ranking_refinement = true;
+  bool supporting_invariants = true;
 };
 
 /// The analysis cannot establish a verdict for this input.
@@ -50,6 +52,8 @@ struct single_loop_modelt
   exprt interval_fact = true_exprt();
   exprt relational_fact = true_exprt();
   exprt inner_entry_fact = true_exprt();
+  exprt supporting_fact = true_exprt();
+  std::optional<exprt> ranking_entry_states;
   bool overflow_proved_by_induction = false;
   std::string reachable_overflow_location;
   bool no_first_backedge = false;

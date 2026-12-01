@@ -26,6 +26,10 @@ public:
   const bool transitive_only;
   mutable std::size_t sat_queries = 0;
   mutable std::size_t rank_pairs_tried = 0;
+  mutable std::size_t derived_rank_queries = 0;
+  mutable std::size_t split_paths = 0;
+  mutable std::size_t iterative_rank_depth = 0;
+  mutable std::size_t iterative_rank_terms = 0;
 
   std::optional<exprt> synthesize_progress(
     const exprt &step,

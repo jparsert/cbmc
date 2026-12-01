@@ -19,6 +19,11 @@ namespace
 {
 using pct = goto_programt::const_targett;
 
+void collect_supporting_invariants(
+  single_loop_modelt &loop,
+  const exprt &entry,
+  const affluence_obligationst &solver);
+
 struct prefix_statet
 {
   pct pc;
@@ -384,11 +389,14 @@ void apply_loop_facts(
 {
   if(
     !options.intervals && !options.first_entry && !options.relational &&
-    !options.overflow_induction)
+    !options.overflow_induction && !options.ranking_refinement &&
+    !options.supporting_invariants)
     return;
   auto entry = first_head_states(body, head, latch, loop.variables, ns);
   if(!entry)
     return;
+  if(options.ranking_refinement && !entry->is_true())
+    loop.ranking_entry_states = *entry;
   if(options.intervals)
   {
     const auto candidate =
@@ -396,6 +404,8 @@ void apply_loop_facts(
     if(apply_invariant(loop, *entry, candidate, solver))
       loop.interval_fact = candidate;
   }
+  if(options.supporting_invariants && !entry->is_true())
+    collect_supporting_invariants(loop, *entry, solver);
   if(options.first_entry && !entry->is_true())
     check_first_entry(loop, *entry, solver);
 
@@ -505,7 +515,7 @@ void restrict_to_loop_head_fact(single_loop_modelt &loop, const exprt &fact)
 
 namespace
 {
-void propose_inner_guards(
+void propose_guard_conjuncts(
   const exprt &expr,
   const std::set<symbol_exprt> &variables,
   std::set<exprt> &proposals)
@@ -513,7 +523,7 @@ void propose_inner_guards(
   if(expr.id() == ID_and)
   {
     for(const auto &part : expr.operands())
-      propose_inner_guards(part, variables, proposals);
+      propose_guard_conjuncts(part, variables, proposals);
     return;
   }
   if(proposals.size() >= 32 || expr.is_true() || expr.is_false())
@@ -531,6 +541,63 @@ bool integer_variable(const symbol_exprt &variable)
 {
   return variable.type().id() == ID_signedbv ||
          variable.type().id() == ID_unsignedbv;
+}
+
+/// Propose bounds and relations at the loop head. The conjunction is first
+/// checked on all entry states, then weakened until every remaining fact is
+/// preserved by every modeled back edge. Candidates may support each other.
+void collect_supporting_invariants(
+  single_loop_modelt &loop,
+  const exprt &entry,
+  const affluence_obligationst &solver)
+{
+  if(loop.variables.size() > 8)
+    return;
+  exprt::operandst facts;
+  const auto propose = [&](exprt fact)
+  {
+    if(!solver.unsatisfiable(and_exprt(entry, not_exprt(fact))))
+      return;
+    if(solver.unsatisfiable(and_exprt(loop.interval_fact, not_exprt(fact))))
+      return;
+    facts.push_back(std::move(fact));
+  };
+  for(std::size_t i = 0; i < loop.variables.size(); ++i)
+  {
+    const auto &x = loop.variables[i];
+    if(!integer_variable(x))
+      continue;
+    const auto zero = from_integer(0, x.type());
+    for(const auto &op : {ID_equal, ID_lt, ID_le, ID_gt, ID_ge})
+      propose(binary_relation_exprt(x, op, zero));
+    for(std::size_t j = i + 1; j < loop.variables.size(); ++j)
+      if(x.type() == loop.variables[j].type())
+        for(const auto &op : {ID_equal, ID_lt, ID_le, ID_gt, ID_ge})
+          propose(binary_relation_exprt(x, op, loop.variables[j]));
+  }
+  const loop_relation_spacet space(loop.variables);
+  exprt::operandst steps;
+  for(const auto &path : loop.paths)
+    steps.push_back(space.exact_step(path));
+  const auto transition = disjunction(steps);
+  std::size_t previous;
+  do
+  {
+    previous = facts.size();
+    const auto premise = conjunction(conjunction(facts), transition);
+    facts.erase(
+      std::remove_if(
+        facts.begin(),
+        facts.end(),
+        [&](const exprt &fact)
+        {
+          return !solver.unsatisfiable(
+            and_exprt(premise, not_exprt(space.post_value(fact))));
+        }),
+      facts.end());
+  } while(!facts.empty() && facts.size() != previous);
+  loop.supporting_fact = conjunction(facts);
+  restrict_to_loop_head_fact(loop, loop.supporting_fact);
 }
 } // namespace
 
@@ -552,9 +619,9 @@ void apply_inner_entry_facts(
     // The prefix's inputs and the child's arrival values must be distinct,
     // even when they refer to the same C variable.
     entries.push_back(space.exact_step(path));
-    propose_inner_guards(solver.simplify(path.guard), variables, proposals);
+    propose_guard_conjuncts(solver.simplify(path.guard), variables, proposals);
   }
-  propose_inner_guards(enclosing_fact, variables, proposals);
+  propose_guard_conjuncts(enclosing_fact, variables, proposals);
   for(std::size_t i = 0; i < loop.variables.size(); ++i)
   {
     const auto &x = loop.variables[i];
@@ -628,4 +695,35 @@ std::vector<symbol_exprt> verified_inner_exit_zeroes(
           space.post_value(variable), from_integer(0, variable.type())))))
       zeroes.push_back(variable);
   return zeroes;
+}
+
+exprt refine_ranking_invariant(
+  single_loop_modelt &loop,
+  const affluence_obligationst &solver)
+{
+  if(!loop.ranking_entry_states || loop.variables.size() > 8)
+    return true_exprt();
+  const std::set<symbol_exprt> variables(
+    loop.variables.begin(), loop.variables.end());
+  std::set<exprt> proposals;
+  for(const auto &path : loop.paths)
+    propose_guard_conjuncts(solver.simplify(path.guard), variables, proposals);
+  for(std::size_t i = 0; i < loop.variables.size(); ++i)
+    for(std::size_t j = i + 1; j < loop.variables.size(); ++j)
+      if(loop.variables[i].type() == loop.variables[j].type())
+        proposals.insert(equal_exprt(loop.variables[i], loop.variables[j]));
+
+  const auto previous =
+    and_exprt(loop.interval_fact, loop.relational_fact, loop.inner_entry_fact);
+  exprt::operandst facts;
+  for(const auto &candidate : proposals)
+  {
+    // Skip candidates already implied by the verified facts.
+    const auto known = and_exprt(previous, conjunction(facts));
+    if(solver.unsatisfiable(and_exprt(known, not_exprt(candidate))))
+      continue;
+    if(apply_invariant(loop, *loop.ranking_entry_states, candidate, solver))
+      facts.push_back(candidate);
+  }
+  return conjunction(facts);
 }

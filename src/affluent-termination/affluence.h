@@ -7,6 +7,8 @@
 
 #include "relations.h"
 
+#include <chrono>
+
 struct ranked_loop_relationt
 {
   exprt clause;
@@ -18,6 +20,7 @@ struct affluence_certificatet
   // Relations are listed in the affluent order, earliest first.
   std::vector<ranked_loop_relationt> relations;
   std::optional<bool> transitive_union;
+  exprt ranking_invariant = true_exprt();
 };
 
 /// Independent switches for comparing candidate searches.
@@ -27,6 +30,8 @@ struct affluence_search_optionst
   bool path_generalization = true;
   bool ranking_templates = true;
   bool shortcut_repair = true;
+  bool path_rank_refinement = true;
+  std::optional<std::chrono::steady_clock::time_point> iterative_rank_deadline;
 };
 
 /// Search ranked path abstractions and check coverage and ordered composition.
