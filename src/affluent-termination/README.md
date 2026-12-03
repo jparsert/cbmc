@@ -57,6 +57,7 @@ and affluence.
 | `--no-inline-helpers` | Skip inlining of direct, nonrecursive helpers. Calls left in the selected function can lead to `UNKNOWN`. |
 | `--require-transitivity` | Accept only candidate unions that pass a direct transitivity check. This bypasses the affluence ordering search and its shortcut repair. Works with both nested strategies. |
 | `--check-transitivity` | Run a diagnostic transitivity check on each accepted union. The diagnostic can say `no` alongside `TERMINATING` when the default affluence check succeeds. In transitivity mode the proof already supplies this check. |
+| `--export-lean-certificate FILE` | Write Lean definitions and proof obligations for the analyzed transition model and its ordered certificate. See the [Lean project instructions](../../../formal_lean/README.md#automatic-certificate-export). |
 | `--show-proof` | Print the accepted relations and their strict ranks, any accepted facts, and the cutpoint state when used. `#next` identifies a post-state variable. |
 | `--stats` | Print rank pairs tried, SAT calls, derived rank queries, path splits, composition queries, cache hits, shortcut attempts, and elapsed analysis time. |
 | `--iterative-ranking-seconds N` | After the fast search, explore increasingly deep ranking expressions until a proof, exhaustion, or the analysis deadline. The default budget is 30 seconds. Use 0 to disable iterative ranking, or 1 to 86400 to set the budget. |
@@ -93,6 +94,7 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-path-generalization` | Skip the extra path families that permit any strict progress in the ranked variable. Bounded path widening still applies. |
 | `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for modeled self-loops. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
+| `--no-family-selection` | Disable the SAT-guided fallback that selects and orders existing ranked clauses after the fast search. |
 | `--no-shortcut-repair` | Skip attempts to repair an affluence ordering cycle by adding ranked singleton shortcuts from composition witnesses. |
 
 For example, from the CBMC repository root these commands compare the
@@ -361,3 +363,17 @@ The CHOICE obligation test compares the extracted transition relation with a
 separate specification over the full unsigned domain. It checks an explicit
 ranking pair and validates concrete cycles in three nearby nonterminating
 programs. The CLI regressions require UNKNOWN for all three.
+
+### SAT-guided family selection
+
+After the fast search, the affluence mode can ask SAT to select and
+order clauses from the pool of exact, widened, and generalized ranked
+relations it already considered. An uncovered transition requires some
+selected clause to cover it. A missing shortcut requires dropping an
+offending clause, reordering that pair, or selecting a clause that
+covers the shortcut. Each proposed family still has to pass full
+coverage and ordered composition checks. The fallback handles up to
+64 candidates and 32 selector queries per search and shares the
+analysis deadline when iterative ranking is enabled. It does not
+generate new relations. Use `--no-family-selection` for an ablation and
+`--stats` to see the number of selector queries.

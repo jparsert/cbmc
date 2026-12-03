@@ -1,5 +1,6 @@
 add_library(affluent-termination-lib
   inline_helpers.cpp
+  lean_certificate.cpp
   loop_facts.cpp
   loop_model.cpp
   ranking_synthesis.cpp

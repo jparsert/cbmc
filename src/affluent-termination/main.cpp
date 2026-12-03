@@ -19,9 +19,11 @@
 
 #include "affluence.h"
 #include "inline_helpers.h"
+#include "lean_certificate.h"
 
 #include <charconv>
 #include <chrono>
+#include <fstream>
 #include <iostream>
 
 namespace
@@ -54,12 +56,13 @@ class affluent_optionst : public parse_options_baset
 public:
   affluent_optionst(int argc, const char **argv)
     : parse_options_baset(
-        "(function):(show-proof)(check-transitivity)(require-transitivity)("
+        "(function):(export-lean-certificate):(show-proof)(check-transitivity)("
+        "require-transitivity)("
         "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
         "induction)(no-inner-entry-facts)(no-supporting-invariants)(no-"
         "lexicographic)(no-path-"
         "generalization)(no-path-rank-refinement)(no-ranking-templates)"
-        "(no-shortcut-repair)(no-inline-"
+        "(no-shortcut-repair)(no-family-selection)(no-inline-"
         "helpers)(no-sequential-loops)(nested-loops):(stats)("
         "signed-overflow):(iterative-ranking-seconds):(version)(32)(64)",
         argc,
@@ -73,6 +76,7 @@ public:
     std::cout
       << "Usage: affluent-termination [options] file.c\n"
       << "  --function NAME       analyze this function (default: main)\n"
+      << "  --export-lean-certificate FILE  write a Lean proof for the model\n"
       << "  --show-proof          print the ordered relations (#next = "
          "post-state)\n"
       << "  --check-transitivity  test the union of the accepted relations\n"
@@ -92,11 +96,14 @@ public:
          "refinement\n"
       << "  --no-ranking-templates  disable compound ranking templates\n"
       << "  --no-shortcut-repair  disable witness-guided shortcut synthesis\n"
+      << "  --no-family-selection  disable SAT-guided affluent family "
+         "selection\n"
       << "  --no-inline-helpers  disable direct helper inlining\n"
       << "  --no-sequential-loops  limit analysis to a single loop head\n"
       << "  --nested-loops MODE  compositional (default), cutpoints, or off\n"
       << "  --stats               print synthesis counters and elapsed time\n"
-      << "  --iterative-ranking-seconds N  analysis budget in seconds (default: 30, "
+      << "  --iterative-ranking-seconds N  analysis budget in seconds "
+         "(default: 30, "
          "0 disables iterative ranking)\n"
       << "  --signed-overflow MODE  unknown (default) or wrap\n"
       << "  --32, --64            select CBMC's target word model\n"
@@ -188,7 +195,8 @@ public:
                   << ", composition cache hits: "
                   << solver.composition_cache_hits
                   << ", shortcut attempts: " << solver.shortcut_attempts
-                  << ", analysis seconds: "
+                  << ", family selection queries: "
+                  << solver.family_selection_queries << ", analysis seconds: "
                   << std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - start)
                        .count()
@@ -245,11 +253,23 @@ public:
         iterative_seconds
           ? std::optional<std::chrono::steady_clock::time_point>(
               start + std::chrono::seconds(iterative_seconds))
-          : std::nullopt};
+          : std::nullopt,
+        !cmdline.isset("no-family-selection")};
       std::vector<affluence_certificatet> proofs;
       for(const auto &loop : loops)
         proofs.push_back(prove_by_affluence(
           loop, solver, cmdline.isset("check-transitivity"), search));
+
+      if(const auto file = cmdline.value_opt("export-lean-certificate"))
+      {
+        const auto generated = lean_certificate(loops, proofs);
+        std::ofstream output(*file);
+        output << generated;
+        output.close();
+        if(!output)
+          throw affluence_inconclusivet(
+            "could not write Lean certificate: " + *file);
+      }
 
       std::cout << "TERMINATING " << function << '\n';
       const bool show = cmdline.isset("show-proof");

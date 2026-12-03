@@ -144,9 +144,18 @@ affluence_case(entry-alias-cycle 5 "UNKNOWN" --function run)
 
 affluence_case(scalar-lexicographic 0 "transitive union: yes"
   --function run --require-transitivity --no-ranking-templates)
+add_test(NAME affluent-termination-family-selection
+  COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/scalar-lexicographic.c"
+    "-DOPTIONS=--64;--function;run;--no-lexicographic;--stats"
+    "-DEXPECTED_STATUS=0" "-DEXPECTED_OUTPUT=family selection queries: [1-9]"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+set_tests_properties(affluent-termination-family-selection
+  PROPERTIES LABELS affluent-termination TIMEOUT 30)
+
 foreach(name IN ITEMS scalar-lexicographic oostrom_choice)
   if(name STREQUAL "scalar-lexicographic")
-    set(disable_flag --no-lexicographic)
+    set(disable_flag --no-lexicographic --no-family-selection)
   else()
     set(disable_flag --no-ranking-templates)
   endif()

@@ -5,6 +5,7 @@
 #include "affluence.h"
 
 #include <util/arith_tools.h>
+#include <util/bitvector_types.h>
 
 #include "loop_facts.h"
 #include "ranking_synthesis.h"
@@ -546,6 +547,144 @@ static void check_arithmetic(
       "possible signed overflow in the loop model, reachability unconfirmed");
 }
 
+/// Refine choices of ranked clauses and their order using concrete witnesses.
+std::optional<affluence_certificatet> select_affluent_family(
+  const std::vector<ranked_loop_relationt> &pool,
+  const exprt &steps,
+  const loop_relation_spacet &space,
+  const affluence_obligationst &solver,
+  bool check_transitivity,
+  composition_cachet &cache,
+  const std::optional<std::chrono::steady_clock::time_point> &deadline)
+{
+  constexpr std::size_t max_candidates = 64;
+  constexpr std::size_t max_proposals = 32;
+  if(pool.size() < 2 || pool.size() > max_candidates)
+    return {};
+
+  const unsignedbv_typet position_type(6);
+  std::vector<symbol_exprt> selected, positions;
+  for(std::size_t i = 0; i < pool.size(); ++i)
+  {
+    const auto suffix = std::to_string(i);
+    selected.emplace_back("#family_selected_" + suffix, bool_typet());
+    positions.emplace_back("#family_position_" + suffix, position_type);
+  }
+  exprt::operandst constraints{
+    disjunction(exprt::operandst(selected.begin(), selected.end()))};
+  // Give every clause a distinct position, yielding a total order even
+  // when a proposal selects only a subset.
+  for(std::size_t i = 0; i < pool.size(); ++i)
+    for(std::size_t j = 0; j < i; ++j)
+      constraints.emplace_back(notequal_exprt(positions[i], positions[j]));
+
+  for(std::size_t attempt = 0; attempt < max_proposals; ++attempt)
+  {
+    if(deadline && std::chrono::steady_clock::now() >= *deadline)
+      break;
+    modelt model;
+    ++solver.family_selection_queries;
+    if(solver.unsatisfiable(conjunction(constraints), &model))
+      break;
+    replace_symbolt proposal;
+    for(const auto &value : model)
+      proposal.set(value.first, value.second);
+    std::vector<std::pair<mp_integer, std::size_t>> ordered;
+    exprt::operandst block;
+    for(std::size_t i = 0; i < pool.size(); ++i)
+    {
+      exprt enabled = selected[i];
+      proposal(enabled);
+      if(!enabled.is_true() && !enabled.is_false())
+        return {};
+      block.push_back(
+        enabled.is_true() ? not_exprt(selected[i]) : exprt(selected[i]));
+      if(enabled.is_true())
+      {
+        exprt position = positions[i];
+        proposal(position);
+        mp_integer value;
+        if(
+          !position.is_constant() ||
+          to_integer(to_constant_expr(position), value))
+          return {};
+        ordered.emplace_back(value, i);
+      }
+    }
+    std::sort(ordered.begin(), ordered.end());
+
+    std::vector<exprt> family;
+    for(const auto &entry : ordered)
+      family.push_back(pool[entry.second].clause);
+    const auto joined = disjunction(family);
+    auto learn =
+      [&](const modelt &witness, bool composition, exprt::operandst clause)
+    {
+      replace_symbolt assign;
+      for(const auto &value : witness)
+        assign.set(value.first, value.second);
+      for(std::size_t i = 0; i < pool.size(); ++i)
+      {
+        auto edge = composition ? space.on_first_and_last(pool[i].clause)
+                                : pool[i].clause;
+        assign(edge);
+        // Keep unresolved candidates as possible repairs if the model
+        // does not supply enough values to evaluate their clauses.
+        if(!solver.simplify(std::move(edge)).is_false())
+          clause.push_back(selected[i]);
+      }
+      constraints.push_back(disjunction(clause));
+    };
+
+    modelt witness;
+    if(!solver.unsatisfiable(and_exprt(steps, not_exprt(joined)), &witness))
+    {
+      learn(witness, false, {});
+      constraints.push_back(disjunction(block));
+      continue;
+    }
+
+    const auto outside = not_exprt(space.on_first_and_last(joined));
+    bool valid = true;
+    for(std::size_t later = 1; later < family.size() && valid; ++later)
+      for(std::size_t earlier = 0; earlier < later; ++earlier)
+      {
+        auto missing = cache.missing_shortcut(
+          family[later], family[earlier], family, outside, space, solver);
+        if(!missing)
+          continue;
+        const auto a = ordered[later].second, b = ordered[earlier].second;
+        learn(
+          *missing,
+          true,
+          {not_exprt(selected[a]),
+           not_exprt(selected[b]),
+           less_than_exprt(positions[a], positions[b])});
+        valid = false;
+        break;
+      }
+    if(!valid)
+    {
+      // Block the failed proposal even when a partial witness yields a
+      // weaker constraint. Adjacent comparisons pin the selected order.
+      for(std::size_t i = 1; i < ordered.size(); ++i)
+        block.emplace_back(less_than_exprt(
+          positions[ordered[i].second], positions[ordered[i - 1].second]));
+      constraints.push_back(disjunction(block));
+      continue;
+    }
+
+    affluence_certificatet proof;
+    for(const auto &entry : ordered)
+      proof.relations.push_back(pool[entry.second]);
+    if(check_transitivity)
+      proof.transitive_union = solver.unsatisfiable(
+        and_exprt(joined, space.on_middle_and_last(joined), outside));
+    return proof;
+  }
+  return {};
+}
+
 static std::optional<affluence_certificatet> try_path_ranks(
   const single_loop_modelt &loop,
   const affluence_obligationst &solver,
@@ -553,7 +692,8 @@ static std::optional<affluence_certificatet> try_path_ranks(
   bool check_transitivity,
   affluence_search_optionst options,
   const path_ranking_synthesist *extended,
-  bool &unranked)
+  bool &unranked,
+  std::vector<ranked_loop_relationt> &pool)
 {
   const auto ranked = rank_paths(
     loop, space, solver, options.path_generalization, extended, unranked);
@@ -564,6 +704,19 @@ static std::optional<affluence_certificatet> try_path_ranks(
     return *proof;
 
   std::vector<ranked_loop_relationt> family;
+  const auto remember = [&](const std::vector<ranked_loop_relationt> &clauses)
+  {
+    if(!options.family_selection || solver.transitive_only)
+      return;
+    for(const auto &candidate : clauses)
+      if(
+        std::none_of(
+          pool.begin(),
+          pool.end(),
+          [&](const auto &existing)
+          { return existing.clause == candidate.clause; }))
+        pool.push_back(candidate);
+  };
   if(loop.control_location)
   {
     const auto grouped = cutpoint_rank_family(
@@ -578,6 +731,7 @@ static std::optional<affluence_certificatet> try_path_ranks(
       throw affluence_inconclusivet("cutpoint family failed coverage");
     if(auto proof = check_family(grouped, space, solver, check_transitivity))
       return *proof;
+    remember(grouped);
   }
   for(const auto &path : paths)
     family.push_back({path.exact, path.progress});
@@ -595,6 +749,7 @@ static std::optional<affluence_certificatet> try_path_ranks(
   std::vector<failed_familyt> failed_families;
   const auto check = [&]()
   {
+    remember(family);
     std::vector<modelt> cycle;
     auto proof =
       check_family(family, space, solver, check_transitivity, &cache, &cycle);
@@ -866,9 +1021,17 @@ rank_search_resultt search_for_certificate(
 {
   const loop_relation_spacet space(loop.variables);
   bool unranked = false;
+  std::vector<ranked_loop_relationt> pool;
   if(
     auto proof = try_path_ranks(
-      loop, solver, space, check_transitivity, options, nullptr, unranked))
+      loop,
+      solver,
+      space,
+      check_transitivity,
+      options,
+      nullptr,
+      unranked,
+      pool))
     return {std::move(proof), false, false};
 
   exprt::operandst paths;
@@ -908,8 +1071,23 @@ rank_search_resultt search_for_certificate(
           check_transitivity,
           options,
           &extended,
-          unranked))
+          unranked,
+          pool))
         return {std::move(proof), false, false};
+  }
+  if(!pool.empty())
+  {
+    composition_cachet cache;
+    if(
+      auto proof = select_affluent_family(
+        pool,
+        steps,
+        space,
+        solver,
+        check_transitivity,
+        cache,
+        options.iterative_rank_deadline))
+      return {std::move(proof), false, false};
   }
   return {{}, unranked, false};
 }
