@@ -95,7 +95,8 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for modeled self-loops. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
 | `--no-family-selection` | Disable the SAT-guided fallback that selects and orders existing ranked clauses after the fast search. |
-| `--no-shortcut-repair` | Skip attempts to repair an affluence ordering cycle by adding ranked singleton shortcuts from composition witnesses. |
+| `--no-symbolic-shortcuts` | Disable symbolic two-path repair in both proof modes. Affluence can still try singleton repairs. |
+| `--no-shortcut-repair` | Disable singleton and symbolic shortcut repair. |
 
 For example, from the CBMC repository root these commands compare the
 affluence and transitivity checks on the same cutpoint model:
@@ -172,7 +173,8 @@ deepest layer entered, including a partially searched final layer.
    proposed order, adding edges as witnesses are found. It reuses applicable
    results across reorders and path families. When the ordinary path
    families fail, it tries a bounded number of ranked singleton shortcuts
-   from cycle witnesses. Use `--no-shortcut-repair` to disable this extension.
+   from cycle witnesses. Both proof modes can also try ranked symbolic
+   compositions of two witness-matching paths. Use `--no-shortcut-repair` to disable this extension.
    See the [project README](../../../README.md#how-we-find-the-order-for-the-affluence-list)
    for pseudocode and cache rules.
 

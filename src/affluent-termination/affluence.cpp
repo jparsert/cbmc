@@ -9,6 +9,7 @@
 
 #include "loop_facts.h"
 #include "ranking_synthesis.h"
+#include "symbolic_shortcuts.h"
 
 #include <algorithm>
 #include <map>
@@ -378,23 +379,30 @@ std::optional<affluence_certificatet> check_family(
   const affluence_obligationst &solver,
   bool check_transitivity,
   composition_cachet *shared_cache = nullptr,
-  std::vector<modelt> *cycle = nullptr)
+  std::vector<modelt> *failure_witnesses = nullptr)
 {
   std::vector<exprt> family;
   for(const auto &candidate : candidates)
     family.push_back(candidate.clause);
-  const auto is_transitive = [&]
+  const auto is_transitive = [&](modelt *witness = nullptr)
   {
     const exprt u = disjunction(family);
-    return solver.unsatisfiable(and_exprt(
-      u, space.on_middle_and_last(u), not_exprt(space.on_first_and_last(u))));
+    return solver.unsatisfiable(
+      and_exprt(
+        u, space.on_middle_and_last(u), not_exprt(space.on_first_and_last(u))),
+      witness);
   };
 
   if(solver.transitive_only)
   {
     // A transitive union satisfies the affluence condition in every order.
-    if(!is_transitive())
+    modelt witness;
+    if(!is_transitive(failure_witnesses ? &witness : nullptr))
+    {
+      if(failure_witnesses)
+        failure_witnesses->push_back(std::move(witness));
       return {};
+    }
     return affluence_certificatet{candidates, true};
   }
 
@@ -403,8 +411,8 @@ std::optional<affluence_certificatet> check_family(
     family, space, solver, shared_cache ? *shared_cache : local_cache);
   if(!ordering.order)
   {
-    if(cycle)
-      *cycle = std::move(ordering.cycle);
+    if(failure_witnesses)
+      *failure_witnesses = std::move(ordering.cycle);
     return {};
   }
   affluence_certificatet proof;
@@ -747,14 +755,22 @@ static std::optional<affluence_certificatet> try_path_ranks(
   using failed_familyt =
     std::pair<std::vector<ranked_loop_relationt>, std::vector<modelt>>;
   std::vector<failed_familyt> failed_families;
+  const bool collect_witnesses =
+    options.shortcut_repair &&
+    (!solver.transitive_only || options.symbolic_shortcuts);
   const auto check = [&]()
   {
     remember(family);
-    std::vector<modelt> cycle;
-    auto proof =
-      check_family(family, space, solver, check_transitivity, &cache, &cycle);
-    if(options.shortcut_repair && !cycle.empty())
-      failed_families.emplace_back(family, std::move(cycle));
+    std::vector<modelt> witnesses;
+    auto proof = check_family(
+      family,
+      space,
+      solver,
+      check_transitivity,
+      &cache,
+      collect_witnesses ? &witnesses : nullptr);
+    if(!witnesses.empty())
+      failed_families.emplace_back(family, std::move(witnesses));
     return proof;
   };
 
@@ -813,17 +829,51 @@ static std::optional<affluence_certificatet> try_path_ranks(
   }
   // Keep the existing family search first and bound extra synthesis work.
   std::size_t remaining = 4;
-  for(const auto &failed : failed_families)
-    if(
-      auto proof = repair_family(
-        failed.first,
-        failed.second,
-        space,
-        solver,
-        check_transitivity,
-        cache,
-        remaining))
-      return proof;
+  if(!solver.transitive_only)
+    for(const auto &failed : failed_families)
+      if(
+        auto proof = repair_family(
+          failed.first,
+          failed.second,
+          space,
+          solver,
+          check_transitivity,
+          cache,
+          remaining))
+        return proof;
+  // Keep the concrete repair baseline intact. Try symbolic repairs only
+  // after it fails, rechecking the enlarged family in the active proof mode.
+  std::size_t symbolic_budget = 8;
+  if(options.symbolic_shortcuts)
+    for(const auto &failed : failed_families)
+    {
+      std::set<exprt> tried;
+      for(const auto &witness : failed.second)
+      {
+        if(
+          symbolic_budget == 0 || (options.iterative_rank_deadline &&
+                                   std::chrono::steady_clock::now() >=
+                                     *options.iterative_rank_deadline))
+          return {};
+        for(const auto &shortcut : symbolic_shortcuts(
+              loop, space, solver, failed.first, witness, symbolic_budget))
+        {
+          if(!tried.insert(shortcut.clause).second)
+            continue;
+          --symbolic_budget;
+          ++solver.symbolic_shortcut_attempts;
+          auto candidate = failed.first;
+          candidate.push_back(shortcut);
+          if(
+            auto proof = check_family(
+              candidate, space, solver, check_transitivity, &cache))
+          {
+            ++solver.symbolic_shortcut_successes;
+            return proof;
+          }
+        }
+      }
+    }
   return {};
 }
 

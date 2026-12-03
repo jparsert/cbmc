@@ -316,3 +316,32 @@ foreach(name IN ITEMS overflow-relational overflow-induction)
   set_tests_properties(affluent-termination-${name}-fallbacks-off PROPERTIES
     LABELS affluent-termination TIMEOUT 30)
 endforeach()
+
+affluence_case(symbolic-shortcut 0 "symbolic shortcut successes: [1-9]"
+  --function run --stats --no-family-selection --no-path-rank-refinement)
+affluence_case(symbolic-shortcut-transitive 0 "symbolic shortcut successes: [1-9]"
+  --function run --stats --require-transitivity)
+affluence_case(symbolic-shortcut-cycle 5 "UNKNOWN" --function run)
+foreach(variant IN ITEMS singleton-only direct cycle-direct)
+  set(input symbolic-shortcut)
+  set(options --function run --stats --no-family-selection --no-path-rank-refinement)
+  if(variant STREQUAL "singleton-only")
+    list(APPEND options --no-symbolic-shortcuts)
+    set(pattern "symbolic shortcut attempts: 0")
+  else()
+    list(APPEND options --require-transitivity)
+    set(pattern "UNKNOWN")
+    if(variant STREQUAL "cycle-direct")
+      set(input symbolic-shortcut-cycle)
+    else()
+      set(pattern "symbolic shortcut attempts: [1-9]")
+    endif()
+  endif()
+  add_test(NAME affluent-termination-symbolic-shortcut-${variant}
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${input}.c" "-DOPTIONS=${options}"
+      "-DEXPECTED_STATUS=5" "-DEXPECTED_OUTPUT=${pattern}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-symbolic-shortcut-${variant}
+    PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endforeach()

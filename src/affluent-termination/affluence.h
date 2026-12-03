@@ -33,6 +33,7 @@ struct affluence_search_optionst
   bool path_rank_refinement = true;
   std::optional<std::chrono::steady_clock::time_point> iterative_rank_deadline;
   bool family_selection = true;
+  bool symbolic_shortcuts = true;
 };
 
 /// Search ranked path abstractions and check coverage and ordered composition.

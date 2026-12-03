@@ -44,6 +44,8 @@ public:
   mutable std::size_t composition_queries = 0;
   mutable std::size_t composition_cache_hits = 0;
   mutable std::size_t shortcut_attempts = 0;
+  mutable std::size_t symbolic_shortcut_attempts = 0;
+  mutable std::size_t symbolic_shortcut_successes = 0;
   mutable std::size_t family_selection_queries = 0;
 
 private:

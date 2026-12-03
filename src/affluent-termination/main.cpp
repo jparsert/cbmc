@@ -62,7 +62,7 @@ public:
         "induction)(no-inner-entry-facts)(no-supporting-invariants)(no-"
         "lexicographic)(no-path-"
         "generalization)(no-path-rank-refinement)(no-ranking-templates)"
-        "(no-shortcut-repair)(no-family-selection)(no-inline-"
+        "(no-shortcut-repair)(no-symbolic-shortcuts)(no-family-selection)(no-inline-"
         "helpers)(no-sequential-loops)(nested-loops):(stats)("
         "signed-overflow):(iterative-ranking-seconds):(version)(32)(64)",
         argc,
@@ -95,6 +95,7 @@ public:
       << "  --no-path-rank-refinement  disable derived ranks and path "
          "refinement\n"
       << "  --no-ranking-templates  disable compound ranking templates\n"
+      << "  --no-symbolic-shortcuts  disable symbolic composition repair\n"
       << "  --no-shortcut-repair  disable witness-guided shortcut synthesis\n"
       << "  --no-family-selection  disable SAT-guided affluent family "
          "selection\n"
@@ -195,6 +196,10 @@ public:
                   << ", composition cache hits: "
                   << solver.composition_cache_hits
                   << ", shortcut attempts: " << solver.shortcut_attempts
+                  << ", symbolic shortcut attempts: "
+                  << solver.symbolic_shortcut_attempts
+                  << ", symbolic shortcut successes: "
+                  << solver.symbolic_shortcut_successes
                   << ", family selection queries: "
                   << solver.family_selection_queries << ", analysis seconds: "
                   << std::chrono::duration<double>(
@@ -254,7 +259,8 @@ public:
           ? std::optional<std::chrono::steady_clock::time_point>(
               start + std::chrono::seconds(iterative_seconds))
           : std::nullopt,
-        !cmdline.isset("no-family-selection")};
+        !cmdline.isset("no-family-selection"),
+        !cmdline.isset("no-symbolic-shortcuts")};
       std::vector<affluence_certificatet> proofs;
       for(const auto &loop : loops)
         proofs.push_back(prove_by_affluence(

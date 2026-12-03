@@ -5,6 +5,7 @@ add_library(affluent-termination-lib
   loop_model.cpp
   ranking_synthesis.cpp
   relation_synthesis.cpp
+  symbolic_shortcuts.cpp
   relations.cpp
   affluence.cpp)
 generic_includes(affluent-termination-lib)
