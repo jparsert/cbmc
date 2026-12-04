@@ -35,6 +35,13 @@ void apply_inner_entry_facts(
   const exprt &enclosing_fact,
   const affluence_obligationst &);
 
+/// Prove each proposed comparison on every path to one inner-loop exit.
+std::vector<binary_relation_exprt> verified_inner_exit_inequalities(
+  const single_loop_modelt &,
+  const std::vector<iteration_patht> &exits,
+  const std::set<binary_relation_exprt> &candidates,
+  const affluence_obligationst &);
+
 /// Verify a zero value on every modeled path to a given inner-loop exit.
 std::vector<symbol_exprt> verified_inner_exit_zeroes(
   const single_loop_modelt &,

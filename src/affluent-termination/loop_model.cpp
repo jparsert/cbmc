@@ -193,12 +193,14 @@ struct summary_exitt
 {
   pct target;
   std::vector<symbol_exprt> zero_values;
+  std::vector<binary_relation_exprt> inequalities;
 };
 
 struct loop_summaryt
 {
   std::set<symbol_exprt> modified;
   std::vector<summary_exitt> exits;
+  std::set<binary_relation_exprt> candidates;
 };
 
 using loop_summariest = std::map<unsigned, loop_summaryt>;
@@ -240,12 +242,52 @@ paths_at(const path_snapshots_t &snapshots, pct location)
   return it != snapshots.end() && it->second ? &*it->second : nullptr;
 }
 
+/// Propose a guard comparison and its complement. Normalize both so the
+/// variable havoced by the summary is on the left. SAT will decide which
+/// polarity (if either) holds across all paths to a particular exit.
+void collect_guard_bounds(const exprt &guard, loop_summaryt &summary)
+{
+  const auto op = guard.id();
+  if(op == ID_and || op == ID_or || op == ID_not)
+  {
+    for(const auto &part : guard.operands())
+      collect_guard_bounds(part, summary);
+    return;
+  }
+  if(op != ID_lt && op != ID_le && op != ID_gt && op != ID_ge)
+    return;
+  const auto &comparison = to_binary_relation_expr(guard);
+  auto left = comparison.lhs();
+  auto right = comparison.rhs();
+  if(
+    left.id() != ID_symbol || right.id() != ID_symbol ||
+    left.type() != right.type() ||
+    (left.type().id() != ID_signedbv && left.type().id() != ID_unsignedbv))
+    return;
+  bool less = op == ID_lt || op == ID_le;
+  const bool strict = op == ID_lt || op == ID_gt;
+  if(!summary.modified.count(to_symbol_expr(left)))
+  {
+    std::swap(left, right);
+    less = !less;
+  }
+  if(
+    !summary.modified.count(to_symbol_expr(left)) ||
+    summary.modified.count(to_symbol_expr(right)))
+    return;
+  summary.candidates.emplace(
+    left, less ? (strict ? ID_lt : ID_le) : (strict ? ID_gt : ID_ge), right);
+  summary.candidates.emplace(
+    left, less ? (strict ? ID_ge : ID_gt) : (strict ? ID_le : ID_lt), right);
+}
+
 /// Include every structural exit, even when it may be infeasible. The
 /// enclosing proof may use this summary only after proving the child.
 loop_summaryt summarize_loop(
   const goto_programt &body,
   const loop_boundst &loop,
-  const affluence_obligationst &solver)
+  const affluence_obligationst &solver,
+  bool propose_inequalities)
 {
   loop_summaryt summary;
   std::map<unsigned, std::pair<pct, exprt::operandst>> exit_edges;
@@ -273,11 +315,16 @@ loop_summaryt summarize_loop(
           exit.second.push_back(true_exprt());
       }
   }
+  if(propose_inequalities)
+    for(auto pc = loop.head; loop.contains(pc); ++pc)
+      if(pc->is_goto())
+        collect_guard_bounds(pc->condition(), summary);
+
   // Restore a zero value only when every edge to this destination forces it.
   for(const auto &entry : exit_edges)
   {
     const auto &exit = entry.second;
-    summary_exitt effect{exit.first, {}};
+    summary_exitt effect{exit.first, {}, {}};
     const auto guard = disjunction(exit.second);
     for(const auto &variable : find_symbols(guard))
       if(
@@ -322,7 +369,7 @@ void enumerate_paths_from(
     if(cutpoints.count(next->location_number))
     {
       if(model.paths.size() == 16)
-        throw affluence_inconclusivet("more than 16 loop paths");
+        throw affluence_inconclusivet("loop path limit reached (maximum 16 paths per obligation)");
       if(location)
       {
         path.cutpoint_edge = {source->location_number, next->location_number};
@@ -339,12 +386,17 @@ void enumerate_paths_from(
 
   std::set<symbol_exprt> head_symbols(
     model.variables.begin(), model.variables.end());
-  auto check_head_expression = [&](const exprt &value)
+  const auto uses_only_head_symbols = [&](const exprt &value)
   {
     for(const auto &symbol : find_symbols(value))
       if(!head_symbols.count(symbol))
-        throw affluence_inconclusivet(
-          "uninitialized or unprojected loop local");
+        return false;
+    return true;
+  };
+  auto check_head_expression = [&](const exprt &value)
+  {
+    if(!uses_only_head_symbols(value))
+      throw affluence_inconclusivet("uninitialized or unprojected loop local");
   };
 
   std::size_t steps = 0;
@@ -362,14 +414,28 @@ void enumerate_paths_from(
       if(observations)
         record_path(observations->entries, pc, path);
       for(const auto &symbol : summary->second.modified)
+      {
+        path.exit_bounds.erase(symbol.identifier());
         path.updates.set(
           symbol,
           side_effect_expr_nondett(symbol.type(), pc->source_location()));
+      }
       for(const auto &exit : summary->second.exits)
       {
         auto next_path = path;
         for(const auto &variable : exit.zero_values)
           next_path.updates.set(variable, from_integer(0, variable.type()));
+        for(const auto &fact : exit.inequalities)
+        {
+          const auto bound = evaluate(fact.rhs(), path);
+          if(
+            !has_subexpr(bound, ID_side_effect) &&
+            uses_only_head_symbols(bound))
+          {
+            next_path.exit_bounds[to_symbol_expr(fact.lhs()).identifier()]
+              .emplace_back(fact.id(), bound);
+          }
+        }
         follow(exit.target, std::move(next_path), true_exprt());
       }
       continue;
@@ -397,6 +463,7 @@ void enumerate_paths_from(
       {
         const auto &symbol =
           pc->is_decl() ? pc->decl_symbol() : pc->dead_symbol();
+        path.exit_bounds.erase(symbol.identifier());
         if(location && head_symbols.count(symbol))
           path.updates.set(
             symbol,
@@ -408,7 +475,22 @@ void enumerate_paths_from(
       {
         const exprt value = evaluate(pc->assign_rhs(), path);
         check_head_expression(value);
-        path.updates.set(to_symbol_expr(pc->assign_lhs()), value);
+        const auto &lhs = to_symbol_expr(pc->assign_lhs());
+        const auto &rhs = pc->assign_rhs();
+        // Direct copies preserve bounds, including through local temporaries.
+        // Every other write forgets the old value's bounds.
+        if(rhs != lhs)
+        {
+          path.exit_bounds.erase(lhs.identifier());
+          if(rhs.id() == ID_symbol)
+          {
+            const auto source =
+              path.exit_bounds.find(to_symbol_expr(rhs).identifier());
+            if(source != path.exit_bounds.end())
+              path.exit_bounds.emplace(lhs.identifier(), source->second);
+          }
+        }
+        path.updates.set(lhs, value);
       }
       // Capture arithmetic failures before a later guard or break can hide
       // them. Ordinary assertions never serve as loop invariants.
@@ -557,7 +639,8 @@ single_loop_modelt extract_compositional_model(
   const namespacet &ns,
   const affluence_obligationst &solver,
   std::vector<single_loop_modelt> &obligations,
-  bool check_inner_entries,
+  const fact_optionst &options,
+  bool inner_loop,
   const std::vector<iteration_patht> *arrivals,
   const exprt &enclosing_fact,
   loop_path_observationst &observations)
@@ -566,7 +649,8 @@ single_loop_modelt extract_compositional_model(
   for(const auto &child : region.children)
     summaries.emplace(
       child.bounds.head->location_number,
-      summarize_loop(body, child.bounds, solver));
+      summarize_loop(
+        body, child.bounds, solver, options.inner_exit_inequalities));
 
   single_loop_modelt result;
   result.has_loop = true;
@@ -583,7 +667,8 @@ single_loop_modelt extract_compositional_model(
   // Use conservative summaries when collecting arrivals or establishing
   // induction. A refined exit summary may rely on these very facts.
   enumerate(
-    check_inner_entries && (arrivals || !region.children.empty())
+    (options.inner_entries && (arrivals || !region.children.empty())) ||
+        (inner_loop && options.inner_exit_inequalities)
       ? &observations
       : nullptr);
   if(arrivals)
@@ -599,8 +684,10 @@ single_loop_modelt extract_compositional_model(
       ns,
       solver,
       obligations,
-      check_inner_entries,
-      paths_at(observations.entries, child.bounds.head),
+      options,
+      true,
+      options.inner_entries ? paths_at(observations.entries, child.bounds.head)
+                            : nullptr,
       result.inner_entry_fact,
       child_observations);
     auto &summary = summaries.at(child.bounds.head->location_number);
@@ -618,6 +705,19 @@ single_loop_modelt extract_compositional_model(
               exit.zero_values.push_back(zero);
               summaries_refined = true;
             }
+    if(options.inner_exit_inequalities && !summary.candidates.empty())
+    {
+      for(auto &exit : summary.exits)
+        if(const auto *paths = paths_at(child_observations.exits, exit.target))
+        {
+          exit.inequalities = verified_inner_exit_inequalities(
+            model, *paths, summary.candidates, solver);
+          for(const auto &fact : exit.inequalities)
+            model.exit_inequalities.emplace_back(
+              exit.target->location_number, fact);
+          summaries_refined |= !exit.inequalities.empty();
+        }
+    }
     obligations.push_back(std::move(model));
   }
   if(summaries_refined)
@@ -666,7 +766,8 @@ std::vector<single_loop_modelt> extract_affluence_loops(
       ns,
       solver,
       results,
-      options.inner_entries,
+      options,
+      false,
       nullptr,
       true_exprt(),
       observations);

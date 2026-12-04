@@ -345,3 +345,24 @@ foreach(variant IN ITEMS singleton-only direct cycle-direct)
   set_tests_properties(affluent-termination-symbolic-shortcut-${variant}
     PROPERTIES LABELS affluent-termination TIMEOUT 30)
 endforeach()
+
+# Verify propagation through a copy, reversed comparisons, bypassed guards,
+# overwritten values, and the difference between strict and non-strict bounds.
+foreach(mode IN ITEMS affluence transitive)
+  set(flags --show-proof)
+  if(mode STREQUAL "transitive")
+    list(APPEND flags --require-transitivity)
+  endif()
+  foreach(entry IN ITEMS run ascending)
+    nested_case(exit-inequality-${mode}-${entry} nested-exit-inequality ${entry}
+      compositional 0 "inner exit [0-9]+ inequality:" ${flags})
+  endforeach()
+  foreach(entry IN ITEMS early_break overwritten non_strict)
+    nested_case(exit-inequality-${mode}-${entry} nested-exit-inequality ${entry}
+      compositional 5 "UNKNOWN" ${flags})
+  endforeach()
+endforeach()
+nested_case(exit-inequality-disabled nested-exit-inequality run compositional
+  5 "UNKNOWN" --no-inner-exit-inequalities)
+
+affluence_case(path-limit 5 "loop path limit reached" --function run)

@@ -8,6 +8,7 @@
 #include <util/replace_symbol.h>
 #include <util/std_expr.h>
 
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -24,6 +25,7 @@ struct fact_optionst
   bool inner_entries = true;
   bool ranking_refinement = true;
   bool supporting_invariants = true;
+  bool inner_exit_inequalities = true;
 };
 
 /// The analysis cannot establish a verdict for this input.
@@ -38,6 +40,10 @@ struct iteration_patht
   // Both the guard and all right-hand sides refer to the loop-entry state.
   exprt guard = true_exprt();
   replace_symbolt updates;
+  // Bounds on the current value of a variable. Each right-hand side is
+  // frozen in the enclosing path's incoming state when the summary is used.
+  using boundst = std::vector<std::pair<irep_idt, exprt>>;
+  std::map<irep_idt, boundst> exit_bounds;
   // Source and destination in a model with explicit control locations.
   std::optional<std::pair<unsigned, unsigned>> cutpoint_edge;
 };
@@ -51,6 +57,8 @@ struct single_loop_modelt
   exprt::operandst zero_divisor_cases;
   exprt interval_fact = true_exprt();
   exprt relational_fact = true_exprt();
+  // Verified summary facts keyed by the destination GOTO location.
+  std::vector<std::pair<unsigned, exprt>> exit_inequalities;
   exprt inner_entry_fact = true_exprt();
   exprt supporting_fact = true_exprt();
   std::optional<exprt> ranking_entry_states;

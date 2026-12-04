@@ -28,6 +28,16 @@
 
 namespace
 {
+// Count expression-tree nodes, including operators, constants and variables.
+// Repeated subexpressions count each time they occur in a clause.
+std::size_t relation_symbols(const exprt &expression)
+{
+  std::size_t count = 1;
+  for(const auto &operand : expression.operands())
+    count += relation_symbols(operand);
+  return count;
+}
+
 void print_certificate(
   const single_loop_modelt &loop,
   const affluence_certificatet &proof,
@@ -59,7 +69,7 @@ public:
         "(function):(export-lean-certificate):(show-proof)(check-transitivity)("
         "require-transitivity)("
         "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
-        "induction)(no-inner-entry-facts)(no-supporting-invariants)(no-"
+        "induction)(no-inner-entry-facts)(no-inner-exit-inequalities)(no-supporting-invariants)(no-"
         "lexicographic)(no-path-"
         "generalization)(no-path-rank-refinement)(no-ranking-templates)"
         "(no-shortcut-repair)(no-symbolic-shortcuts)(no-family-selection)(no-inline-"
@@ -88,6 +98,7 @@ public:
          "checks\n"
       << "  --no-overflow-induction  disable two-step overflow induction\n"
       << "  --no-supporting-invariants  disable loop-head fact search\n"
+      << "  --no-inner-exit-inequalities  disable verified inner exit bounds\n"
       << "  --no-inner-entry-facts  disable verified facts for compositional "
          "inner loops\n"
       << "  --no-lexicographic   disable scalar lexicographic pairs\n"
@@ -243,7 +254,8 @@ public:
          !cmdline.isset("no-overflow-induction"),
          !cmdline.isset("no-inner-entry-facts"),
          !cmdline.isset("no-path-rank-refinement"),
-         !cmdline.isset("no-supporting-invariants")},
+         !cmdline.isset("no-supporting-invariants"),
+         !cmdline.isset("no-inner-exit-inequalities")},
         !cmdline.isset("no-sequential-loops"),
         nested);
       if(loops.empty())
@@ -293,6 +305,10 @@ public:
           std::cout << (loop.control_location ? "cutpoint invariants: "
                                               : "loop-head relational facts: ")
                     << format(loop.relational_fact) << '\n';
+        if(show)
+          for(const auto &entry : loop.exit_inequalities)
+            std::cout << "inner exit " << entry.first << " inequality: "
+                      << format(entry.second) << '\n';
         if(show && !loop.inner_entry_fact.is_true())
           std::cout << "inner loop entry facts: "
                     << format(loop.inner_entry_fact) << '\n';
@@ -313,6 +329,24 @@ public:
           std::cout << "cutpoint state: " << format(*loop.control_location)
                     << " (GOTO location numbers)\n";
         print_certificate(loop, proofs[i], show);
+      }
+      if(cmdline.isset("stats"))
+      {
+        std::size_t total_relations = 0, total_symbols = 0;
+        for(std::size_t i = 0; i < proofs.size(); ++i)
+        {
+          std::size_t symbols = 0;
+          for(const auto &relation : proofs[i].relations)
+            symbols += relation_symbols(relation.clause);
+          total_relations += proofs[i].relations.size();
+          total_symbols += symbols;
+          std::cout << "certificate obligation " << i + 1
+                    << ": relations: " << proofs[i].relations.size()
+                    << ", relation symbols: " << symbols << '\n';
+        }
+        std::cout << "certificate relations: " << total_relations
+                  << ", certificate relation symbols: " << total_symbols
+                  << '\n';
       }
       print_stats();
       return CPROVER_EXIT_VERIFICATION_SAFE;

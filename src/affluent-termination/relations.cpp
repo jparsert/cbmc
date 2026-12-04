@@ -69,6 +69,11 @@ exprt loop_relation_spacet::step(
   exprt::operandst terms{path.guard};
   for(std::size_t i = 0; i < before.size(); ++i)
   {
+    const auto bounds = path.exit_bounds.find(before[i].identifier());
+    if(bounds != path.exit_bounds.end())
+      for(const auto &bound : bounds->second)
+        terms.emplace_back(
+          binary_relation_exprt(after[i], bound.first, bound.second));
     exprt value = before[i];
     path.updates(value); // An unassigned variable keeps its incoming value.
     // Project fresh choices out by allowing every value of a dependent

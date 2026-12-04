@@ -672,6 +672,40 @@ void apply_inner_entry_facts(
   restrict_to_loop_head_fact(loop, loop.inner_entry_fact);
 }
 
+/// Paths are the complete observations for a single exit target. Its guard
+/// may hold on only one predecessor (e.g. a break bypasses the loop test).
+static exprt modeled_inner_exit(
+  const single_loop_modelt &loop,
+  const std::vector<iteration_patht> &exits,
+  const loop_relation_spacet &space)
+{
+  exprt::operandst steps;
+  for(const auto &path : exits)
+    steps.push_back(space.exact_step(path));
+  return conjunction(loop.inner_entry_fact, disjunction(steps));
+}
+
+std::vector<binary_relation_exprt> verified_inner_exit_inequalities(
+  const single_loop_modelt &loop,
+  const std::vector<iteration_patht> &exits,
+  const std::set<binary_relation_exprt> &candidates,
+  const affluence_obligationst &solver)
+{
+  const loop_relation_spacet space(loop.variables);
+  const auto premise = modeled_inner_exit(loop, exits, space);
+  const std::set<symbol_exprt> variables(
+    loop.variables.begin(), loop.variables.end());
+  std::vector<binary_relation_exprt> result;
+  for(const auto &fact : candidates)
+    if(
+      variables.count(to_symbol_expr(fact.lhs())) &&
+      variables.count(to_symbol_expr(fact.rhs())) &&
+      solver.unsatisfiable(
+        and_exprt(premise, not_exprt(space.post_value(fact)))))
+      result.push_back(fact);
+  return result;
+}
+
 std::vector<symbol_exprt> verified_inner_exit_zeroes(
   const single_loop_modelt &loop,
   const std::vector<iteration_patht> &exits,
@@ -680,11 +714,7 @@ std::vector<symbol_exprt> verified_inner_exit_zeroes(
   if(loop.inner_entry_fact.is_true() || exits.empty())
     return {};
   const loop_relation_spacet space(loop.variables);
-  exprt::operandst steps;
-  for(const auto &path : exits)
-    steps.push_back(space.exact_step(path));
-  const auto reachable_exit =
-    conjunction(loop.inner_entry_fact, disjunction(steps));
+  const auto reachable_exit = modeled_inner_exit(loop, exits, space);
   std::vector<symbol_exprt> zeroes;
   for(const auto &variable : loop.variables)
     if(

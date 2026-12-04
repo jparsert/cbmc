@@ -88,6 +88,7 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-first-entry` | Skip the early termination check that uses first-arrival states to rule out any first back edge and arithmetic failure. |
 | `--no-relational-facts` | Skip the overflow fallback that checks relations between same-typed integer variables at the first loop head. Cutpoint invariants use a separate check. |
 | `--no-overflow-induction` | Skip the two-step proof of signed-overflow freedom. |
+| `--no-inner-exit-inequalities` | Disable verified inner exit inequalities in compositional mode. Existing zero-value summaries still apply. |
 | `--no-inner-entry-facts` | Analyze compositional inner loops from arbitrary head states. This also disables exit refinements based on verified inner-loop facts. |
 | `--no-supporting-invariants` | Disable the general loop-head supporting-invariant search. Other fact providers can still establish invariants. |
 | `--no-lexicographic` | Skip the fallback search over scalar pairs and lexicographic pairs involving program-derived rank terms. |
@@ -107,6 +108,12 @@ affluence and transitivity checks on the same cutpoint model:
 ../build/bin/affluent-termination --function run --nested-loops cutpoints \
   --show-proof --require-transitivity regression/affluent-termination/nested-inner-progress.c
 ```
+
+With `--stats`, successful runs report relation count and relation-symbol
+count per obligation and in total. The symbol count is the number of nodes
+in the accepted relation expression trees, counting repeated occurrences,
+operators, constants and variables. Ranking expressions and inferred facts
+are excluded. UNKNOWN runs do not report certificate counts.
 
 ## Proof search
 
@@ -301,6 +308,13 @@ can use either affluence or `--require-transitivity`.
   every structural exit. It retains a modified integer's zero value when
   SAT proves it for every edge to a given exit, or for every modeled exit
   path from heads that satisfy the verified facts.
+  For each exit destination, guard comparisons between a modified integer and
+  a preserved integer of the same type propose strict or non-strict bounds.
+  SAT checks each bound against all modeled paths to the destination under
+  the verified inner-head facts. The enclosing path snapshots the preserved
+  value, propagates bounds through direct copies, and forgets the bounds
+  of an overwritten or havoced variable. `--show-proof` lists the verified
+  inequalities by exit location.
 * **Cutpoints.** Analyze the paths between selected locations in the outer
   and inner loops together. Start with loop heads and move a cutpoint past
   simple exit guards when no jump bypasses the guards. Check that removing
