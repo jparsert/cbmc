@@ -283,6 +283,17 @@ region is a single loop. Subsequent regions start from arbitrary head states.
 Overlapping loop regions, jumps into a loop interior, unsupported calls,
 concurrency, indirect memory access in the loop, volatile loop variables,
 and unresolved reads of iteration-local variables can produce `UNKNOWN`.
+The CBMC C frontend recognizes names beginning with `nondet_` or
+`__VERIFIER_nondet_`. For other names, pass `--nondet-function NAME` once
+per exact name, for example `--nondet-function nondet`. This models a direct
+call to a declaration with no available body, no parameters or arguments,
+and an integer or Boolean return type. The option assumes each call
+returns and has no side effects other than producing its result. The
+checker replaces each call with an assignment of a fresh unconstrained
+value of the declared type, or a skip if the result is discarded. A
+function explicitly named by this option is analyzed normally if its body
+is available.
+
 CBMC-modeled nondeterministic calls inside a loop are supported. When a
 post-state variable depends on a fresh choice, its value is left
 unconstrained in the one-step relation. A choice-dependent guard allows

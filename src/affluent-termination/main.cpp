@@ -3,6 +3,8 @@
 /// Command line and human-readable proof output.
 
 #include <util/config.h>
+#include <util/std_code.h>
+#include <util/std_expr.h>
 #include <util/exit_codes.h>
 #include <util/format_expr.h>
 #include <util/namespace.h>
@@ -21,7 +23,9 @@
 #include "inline_helpers.h"
 #include "lean_certificate.h"
 
+#include <algorithm>
 #include <charconv>
+#include <list>
 #include <chrono>
 #include <fstream>
 #include <iostream>
@@ -61,12 +65,62 @@ void print_certificate(
               << (*proof.transitive_union ? "yes" : "no") << '\n';
 }
 
+void lower_nondet_calls(goto_modelt &model, const std::list<std::string> &names)
+{
+  if(names.empty())
+    return;
+
+  auto &functions = model.goto_functions.function_map;
+  for(auto &entry : functions)
+    for(auto &instruction : entry.second.body.instructions)
+    {
+      if(
+        !instruction.is_function_call() ||
+        instruction.call_function().id() != ID_symbol ||
+        !instruction.call_arguments().empty())
+        continue;
+
+      const auto &target = to_symbol_expr(instruction.call_function());
+      const auto &name = target.identifier();
+      if(std::find(names.begin(), names.end(), id2string(name)) == names.end())
+        continue;
+
+      const auto definition = functions.find(name);
+      if(definition != functions.end() && definition->second.body_available())
+        continue;
+
+      const auto &signature = to_code_type(target.type());
+      const auto &type = signature.return_type();
+      if(
+        !signature.parameters().empty() || signature.has_ellipsis() ||
+        (type.id() != ID_signedbv && type.id() != ID_unsignedbv &&
+         type.id() != ID_c_bool && type.id() != ID_bool))
+        continue;
+
+      const auto &lhs = instruction.call_lhs();
+      if(lhs.is_nil())
+      {
+        instruction.turn_into_skip();
+        continue;
+      }
+
+      const auto &location = instruction.source_location();
+      exprt value = side_effect_expr_nondett(
+        type.id() == ID_c_bool ? bool_typet() : type, location);
+      if(value.type() != lhs.type())
+        value = typecast_exprt(std::move(value), lhs.type());
+      auto assignment = goto_programt::make_assignment(lhs, value, location);
+      assignment.labels = instruction.labels;
+      instruction.swap(assignment);
+    }
+}
+
 class affluent_optionst : public parse_options_baset
 {
 public:
   affluent_optionst(int argc, const char **argv)
     : parse_options_baset(
-        "(function):(export-lean-certificate):(show-proof)(check-transitivity)("
+        "(function):(nondet-function):(export-lean-certificate):(show-proof)(check-transitivity)("
         "require-transitivity)("
         "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
         "induction)(no-inner-entry-facts)(no-inner-exit-inequalities)(no-supporting-invariants)(no-"
@@ -86,6 +140,7 @@ public:
     std::cout
       << "Usage: affluent-termination [options] file.c\n"
       << "  --function NAME       analyze this function (default: main)\n"
+      << "  --nondet-function NAME  model a declared integer choice (repeatable)\n"
       << "  --export-lean-certificate FILE  write a Lean proof for the model\n"
       << "  --show-proof          print the ordered relations (#next = "
          "post-state)\n"
@@ -220,6 +275,7 @@ public:
     };
     try
     {
+      lower_nondet_calls(model, cmdline.get_values("nondet-function"));
       if(!cmdline.isset("no-inline-helpers"))
         inline_affluence_helpers(model, function, ui_message_handler);
       // Instrument the expanded body so helper arithmetic is checked too.

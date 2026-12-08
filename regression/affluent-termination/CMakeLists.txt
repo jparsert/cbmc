@@ -226,6 +226,7 @@ foreach(name IN ITEMS helper-countdown sequential-loops)
     LABELS affluent-termination TIMEOUT 30)
 endforeach()
 
+affluence_case(nondet-declaration 0 "transitive union: yes" --nondet-function nondet --check-transitivity --no-inline-helpers)
 affluence_case(nondet-countdown 0 "transitive union: yes" --function run --check-transitivity)
 affluence_case(nondet-breaks-invariant 5 "modeled self-loop" --function run)
 
