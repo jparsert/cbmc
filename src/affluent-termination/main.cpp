@@ -276,7 +276,9 @@ public:
     };
     try
     {
-      lower_nondet_calls(model, cmdline.get_values("nondet-function"));
+      auto nondet_functions = cmdline.get_values("nondet-function");
+      nondet_functions.push_back("nondet");
+      lower_nondet_calls(model, nondet_functions);
       if(!cmdline.isset("no-inline-helpers"))
         inline_affluence_helpers(model, function, ui_message_handler);
       // Instrument the expanded body so helper arithmetic is checked too.
