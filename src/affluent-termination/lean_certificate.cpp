@@ -7,6 +7,7 @@
 #include <util/expr_util.h>
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -130,6 +131,23 @@ std::string render(const exprt &e, const namest &names)
     return infix("|||");
   if(id == ID_bitxor)
     return infix("^^^");
+  if(id == ID_shl || id == ID_lshr || id == ID_ashr)
+  {
+    const auto &distance = e.operands().at(1);
+    // Match CBMC's constant-distance SAT encoding.
+    if(distance.is_constant())
+    {
+      mp_integer count;
+      if(to_integer(to_constant_expr(distance), count))
+        unsupported("invalid shift distance");
+      if(count < 0 || count > std::numeric_limits<signed>::max())
+        return operands.at(0);
+    }
+    if(id == ID_ashr)
+      return "(BitVec.sshiftRight' " + operands.at(0) + " " + operands.at(1) +
+             ")";
+    return infix(id == ID_shl ? "<<<" : ">>>");
+  }
   if(id == ID_div || id == ID_mod)
   {
     if(e.type().id() == ID_signedbv)

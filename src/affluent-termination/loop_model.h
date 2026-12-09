@@ -55,6 +55,7 @@ struct single_loop_modelt
   std::vector<iteration_patht> paths;
   exprt::operandst overflow_cases;
   exprt::operandst zero_divisor_cases;
+  exprt::operandst undefined_shift_cases;
   exprt interval_fact = true_exprt();
   exprt relational_fact = true_exprt();
   // Verified summary facts keyed by the destination GOTO location.

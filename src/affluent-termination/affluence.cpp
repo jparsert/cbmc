@@ -544,6 +544,11 @@ static void check_arithmetic(
     !solver.unsatisfiable(disjunction(loop.zero_divisor_cases)))
     throw affluence_inconclusivet("possible division or remainder by zero");
 
+  if(
+    !loop.undefined_shift_cases.empty() &&
+    !solver.unsatisfiable(disjunction(loop.undefined_shift_cases)))
+    throw affluence_inconclusivet("possible undefined shift");
+
   if(!loop.reachable_overflow_location.empty())
     throw affluence_inconclusivet(
       "reachable signed overflow, confirmed by concrete replay at " +

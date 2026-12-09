@@ -232,6 +232,9 @@ affluence_case(nondet-breaks-invariant 5 "modeled self-loop" --function run)
 
 affluence_case(division-countdown 0 "TERMINATING run" --function run)
 affluence_case(remainder-countdown 0 "TERMINATING run" --function run)
+affluence_case(shift-countdown 0 "TERMINATING" --function run)
+affluence_case(shift-invalid 5 "possible undefined shift" --function run
+  --signed-overflow wrap)
 affluence_case(zero-divisor-exit 5 "possible division or remainder by zero" --function run)
 affluence_case(signed-remainder-overflow 5 "possible signed overflow" --function run)
 add_test(NAME affluent-termination-supporting-invariants

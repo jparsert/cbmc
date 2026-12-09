@@ -134,10 +134,11 @@ void collect_variables(
     return;
 
   static const std::set<irep_idt> operators = {
-    ID_constant, ID_typecast, ID_plus,   ID_minus,    ID_unary_minus, ID_mult,
-    ID_div,      ID_mod,      ID_equal,  ID_notequal, ID_lt,          ID_le,
-    ID_gt,       ID_ge,       ID_not,    ID_and,      ID_or,          ID_if,
-    ID_bitand,   ID_bitor,    ID_bitxor, ID_bitnot};
+    ID_constant, ID_typecast, ID_plus, ID_minus,  ID_unary_minus,
+    ID_mult,     ID_div,      ID_mod,  ID_equal,  ID_notequal,
+    ID_lt,       ID_le,       ID_gt,   ID_ge,     ID_not,
+    ID_and,      ID_or,       ID_if,   ID_bitand, ID_bitor,
+    ID_bitxor,   ID_bitnot,   ID_ashr, ID_lshr,   ID_shl};
   if(operators.count(expr.id()) == 0)
     throw affluence_inconclusivet(
       "unsupported loop expression: " + id2string(expr.id()));
@@ -497,7 +498,9 @@ void enumerate_paths_from(
       if(pc->is_assert())
       {
         const auto &property = pc->source_location().get_property_class();
-        if(property == "overflow" || property == "division-by-zero")
+        if(
+          property == "overflow" || property == "division-by-zero" ||
+          property == "undefined-shift")
         {
           auto failure = and_exprt(
             path.guard, boolean_negate(evaluate(pc->condition(), path)));
@@ -505,9 +508,13 @@ void enumerate_paths_from(
           if(has_subexpr(failure, ID_side_effect))
             throw affluence_inconclusivet(
               property == "overflow" ? "nondeterministic overflow check"
-                                     : "nondeterministic zero-divisor check");
+              : property == "undefined-shift"
+                ? "nondeterministic shift check"
+                : "nondeterministic zero-divisor check");
           auto &failures = property == "overflow" ? model.overflow_cases
-                                                  : model.zero_divisor_cases;
+                           : property == "undefined-shift"
+                             ? model.undefined_shift_cases
+                             : model.zero_divisor_cases;
           failures.push_back(std::move(failure));
         }
       }
@@ -725,6 +732,7 @@ single_loop_modelt extract_compositional_model(
     result.paths.clear();
     result.overflow_cases.clear();
     result.zero_divisor_cases.clear();
+    result.undefined_shift_cases.clear();
     enumerate(nullptr);
     restrict_to_loop_head_fact(result, result.inner_entry_fact);
   }

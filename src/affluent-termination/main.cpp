@@ -243,6 +243,7 @@ public:
       initialize_goto_model(cmdline.args, ui_message_handler, options);
     options.set_option("signed-overflow-check", true);
     options.set_option("div-by-zero-check", true);
+    options.set_option("undefined-shift-check", true);
 
     const namespacet ns(model.symbol_table);
     const affluence_obligationst solver(

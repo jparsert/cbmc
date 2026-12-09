@@ -365,6 +365,10 @@ void check_first_entry(
     possible.end(),
     loop.zero_divisor_cases.begin(),
     loop.zero_divisor_cases.end());
+  possible.insert(
+    possible.end(),
+    loop.undefined_shift_cases.begin(),
+    loop.undefined_shift_cases.end());
   for(const auto &p : loop.paths)
     possible.push_back(p.guard);
   if(solver.unsatisfiable(and_exprt(entry, disjunction(possible))))
@@ -373,6 +377,7 @@ void check_first_entry(
     loop.paths.clear();
     loop.overflow_cases.clear();
     loop.zero_divisor_cases.clear();
+    loop.undefined_shift_cases.clear();
   }
 }
 } // namespace
@@ -508,7 +513,10 @@ void restrict_to_loop_head_fact(single_loop_modelt &loop, const exprt &fact)
     return;
   for(auto &path : loop.paths)
     path.guard = conjunction(fact, path.guard);
-  for(auto *failures : {&loop.overflow_cases, &loop.zero_divisor_cases})
+  for(auto *failures :
+      {&loop.overflow_cases,
+       &loop.zero_divisor_cases,
+       &loop.undefined_shift_cases})
     for(auto &failure : *failures)
       failure = conjunction(fact, failure);
 }

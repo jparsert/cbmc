@@ -263,8 +263,13 @@ with the original loop model.
 The analysis handles acyclic functions and disjoint sequential loops, including branches,
 breaks and continues. Loop expressions can use integer locals and parameters,
 comparisons, casts, addition, subtraction, multiplication, division,
-remainder and basic bitwise operators. Unsigned arithmetic uses the target
-bit width. The tool checks CBMC's signed-overflow and zero-divisor assertions
+remainder, bitwise operators, and arithmetic right, logical right, and left
+shifts. The checker uses CBMC's target bit widths and shift semantics.
+Negative or out-of-range shift counts and left shifts of negative signed
+values can give `UNKNOWN` even with `--signed-overflow wrap`. Lean
+certificate export uses the corresponding `BitVec` shift operators.
+
+The tool checks CBMC's signed-overflow, zero-divisor, and undefined-shift assertions
 on loop paths, including paths that exit. A possible arithmetic failure
 gives `UNKNOWN`. For signed overflow, the tool can first verify relational
 facts or try two-step induction on the loop model. A bounded concrete replay
