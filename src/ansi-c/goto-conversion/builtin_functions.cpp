@@ -1090,7 +1090,7 @@ void goto_convertt::do_function_call_symbol(
     do_prob_uniform(lhs, function, arguments, dest);
   }
   else if(
-    identifier.starts_with("nondet_") ||
+    identifier == "nondet" || identifier.starts_with("nondet_") ||
     identifier.starts_with("__VERIFIER_nondet_"))
   {
     // make it a side effect if there is an LHS

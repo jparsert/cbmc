@@ -92,7 +92,8 @@ void lower_nondet_calls(goto_modelt &model, const std::list<std::string> &names)
       const auto &signature = to_code_type(target.type());
       const auto &type = signature.return_type();
       if(
-        !signature.parameters().empty() || signature.has_ellipsis() ||
+        ((!signature.parameters().empty() || signature.has_ellipsis()) &&
+         !signature.is_KnR()) ||
         (type.id() != ID_signedbv && type.id() != ID_unsignedbv &&
          type.id() != ID_c_bool && type.id() != ID_bool))
         continue;
