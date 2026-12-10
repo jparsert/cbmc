@@ -91,7 +91,7 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-inner-exit-inequalities` | Disable verified inner exit inequalities in compositional mode. Existing zero-value summaries still apply. |
 | `--no-inner-entry-facts` | Analyze compositional inner loops from arbitrary head states. This also disables exit refinements based on verified inner-loop facts. |
 | `--no-supporting-invariants` | Disable the general loop-head supporting-invariant search. Other fact providers can still establish invariants. |
-| `--no-lexicographic` | Skip the fallback search over scalar pairs and lexicographic pairs involving program-derived rank terms. |
+| `--no-lexicographic` | Disable lexicographic rank synthesis in both the fast search and iterative fallback, including pairs built from templates. |
 | `--no-path-generalization` | Skip the extra path families that permit any strict progress in the ranked variable. Bounded path widening still applies. |
 | `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for modeled self-loops. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
@@ -141,8 +141,8 @@ keep the exact clause or widen it to strict progress with any necessary
 cutpoint constraints. A rank covering the whole loop can also serve as a
 single clause. Both proof modes use this grammar and family enumeration.
 This is exhaustive within the stated grammar and family shapes at each
-completed depth. The fast search separately supplies lexicographic ranks
-and other templates.
+completed depth. The fast search tries lexicographic pairs, and the iterative
+fallback can build wider tuples from the terms it enumerates.
 
 The deadline is shared across the function's loop proofs and is checked
 between candidates. An in-flight SAT query can finish past it. For a hard
@@ -380,7 +380,8 @@ allows any strict progress in the rank. Disable these extra families with
 `--no-path-generalization`.
 
 If the path search fails, the tool tries scalar lexicographic pairs with
-independent directions. Disable them with `--no-lexicographic`. The final
+independent directions. Disable all lexicographic synthesis with
+`--no-lexicographic`. The final
 search uses expression generators registered in `ranking_template_terms()`
 in `relation_synthesis.cpp`. Disable those generators with
 `--no-ranking-templates`. The registry currently produces unsigned terms of the form

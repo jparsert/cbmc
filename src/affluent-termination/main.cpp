@@ -157,7 +157,7 @@ public:
       << "  --no-inner-exit-inequalities  disable verified inner exit bounds\n"
       << "  --no-inner-entry-facts  disable verified facts for compositional "
          "inner loops\n"
-      << "  --no-lexicographic   disable scalar lexicographic pairs\n"
+      << "  --no-lexicographic   disable all lexicographic rank synthesis\n"
       << "  --no-path-generalization  disable unbounded scalar path widening\n"
       << "  --no-path-rank-refinement  disable derived ranks and path "
          "refinement\n"

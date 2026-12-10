@@ -183,6 +183,79 @@ std::string rank(
   return value;
 }
 
+// Each disjunct of a synthesized lexicographic comparison ends in the
+// strict comparison for that component. Lean checks the clause against
+// the resulting tuple order, including all the preceding equality tests.
+void collect_rank_components(
+  const exprt &progress,
+  std::vector<const exprt *> &components)
+{
+  if(progress.id() == ID_or)
+  {
+    for(const auto &part : progress.operands())
+      collect_rank_components(part, components);
+    return;
+  }
+  const auto *strict = &progress;
+  while(strict->id() == ID_and && !strict->operands().empty())
+    strict = &strict->operands().back();
+  components.push_back(strict);
+}
+
+void emit_rank_proof(
+  std::ostream &out,
+  const exprt &progress,
+  const loop_relation_spacet &space,
+  const namest &names,
+  std::size_t index)
+{
+  const auto suffix = std::to_string(index);
+  const auto clause = "clause" + suffix;
+  const auto base = "rank" + suffix;
+  std::vector<const exprt *> components;
+  collect_rank_components(progress, components);
+  if(components.empty())
+    unsupported("empty lexicographic rank");
+  std::vector<std::string> ranks;
+  for(const auto *component : components)
+  {
+    const auto name =
+      components.size() == 1 ? base : base + "_" + std::to_string(ranks.size());
+    const auto term = rank(*component, space, names);
+    out << "\ndef " << name << " (x : State) : BitVec "
+        << width(component->operands().at(1).type()) << " :=\n  " << term
+        << '\n';
+    ranks.push_back(name);
+  }
+
+  out << "\nprivate theorem wf" << suffix << " : Affluence.Terminates "
+      << clause << " := by\n";
+  if(ranks.size() == 1)
+  {
+    out << "  apply Affluence.terminates_of_rank (fun x => (" << base
+        << " x).toNat)\n  intro x y h\n  change " << base << " y < " << base
+        << " x\n  unfold " << clause << " at h\n  unfold " << base
+        << "\n  bv_decide\n";
+    return;
+  }
+
+  // Fold from the last component so the highest priority is outermost.
+  std::string tuple = ranks.back() + " x";
+  const std::string bitvec_wf = "Affluence.bitvec_lt_wellFounded";
+  std::string wf = bitvec_wf;
+  for(std::size_t i = ranks.size() - 1; i > 0; --i)
+  {
+    tuple = "(" + ranks[i - 1] + " x, " + tuple + ")";
+    wf = "(Affluence.lex_wellFounded " + bitvec_wf + " " + wf + ")";
+  }
+  out << "  apply Affluence.terminates_of_wf_rank (fun x => " << tuple << ") "
+      << wf << "\n  intro x y h\n  unfold " << clause
+      << " at h\n  simp only [Prod.lex_def";
+  for(const auto &name : ranks)
+    out << ", " << name;
+  out << "]\n  bv_decide\n";
+}
+
 void emit_loop(
   std::ostream &out,
   const single_loop_modelt &loop,
@@ -225,10 +298,7 @@ void emit_loop(
     const auto &relation = proof.relations[i];
     out << "\ndef clause" << i << " (x y : State) : Prop :=\n  "
         << render(relation.clause, names) << " = true\n";
-    const auto rank_term = rank(relation.progress, space, names);
-    out << "\ndef rank" << i << " (x : State) : BitVec "
-        << width(relation.progress.operands().at(1).type()) << " :=\n  "
-        << rank_term << '\n';
+    emit_rank_proof(out, relation.progress, space, names, i);
   }
   out << "\ndef family : Affluence.Family State " << count << " :=\n";
   if(count == 0)
@@ -248,13 +318,6 @@ void emit_loop(
   for(std::size_t i = 0; i < count; ++i)
     out << "  unfold clause" << i << "\n";
   out << "  bv_decide\n";
-
-  for(std::size_t i = 0; i < count; ++i)
-    out << "\nprivate theorem wf" << i << " : Affluence.Terminates clause" << i
-        << " := by\n  apply Affluence.terminates_of_rank (fun x => (rank" << i
-        << " x).toNat)\n  intro x y h\n  change rank" << i << " y < rank" << i
-        << " x\n  unfold clause" << i << " at h\n  unfold rank" << i
-        << "\n  bv_decide\n";
 
   out << "\ntheorem components : Affluence.DisjunctivelyWellFounded family := "
          "by\n"

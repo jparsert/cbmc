@@ -926,35 +926,38 @@ static std::optional<affluence_certificatet> try_global_rank_pairs(
   bool check_transitivity,
   affluence_search_optionst options)
 {
+  if(!options.lexicographic || loop.variables.size() > 8)
+    return {};
+
   // Scalar pairs need no compound expression templates. Try independently
   // chosen directions because a reset can accompany progress in either order.
-  if(options.lexicographic && loop.variables.size() <= 8)
-    for(const auto &primary : loop.variables)
-      for(const auto &secondary : loop.variables)
+  for(const auto &primary : loop.variables)
+    for(const auto &secondary : loop.variables)
+    {
+      const auto integer = [](const exprt &term)
       {
-        const auto integer = [](const exprt &term)
-        {
-          return term.type().id() == ID_signedbv ||
-                 term.type().id() == ID_unsignedbv;
-        };
-        if(primary == secondary || !integer(primary) || !integer(secondary))
-          continue;
-        for(bool up_primary : {false, true})
-          for(bool up_secondary : {false, true})
-            if(
-              auto proof = check_rank_pair(
-                steps,
-                primary,
-                secondary,
-                space,
-                solver,
-                check_transitivity,
-                up_primary,
-                up_secondary))
-              return *proof;
-      }
+        return term.type().id() == ID_signedbv ||
+               term.type().id() == ID_unsignedbv;
+      };
+      if(primary == secondary || !integer(primary) || !integer(secondary))
+        continue;
+      for(bool up_primary : {false, true})
+        for(bool up_secondary : {false, true})
+          if(
+            auto proof = check_rank_pair(
+              steps,
+              primary,
+              secondary,
+              space,
+              solver,
+              check_transitivity,
+              up_primary,
+              up_secondary))
+            return *proof;
+    }
 
-  if(options.ranking_templates && loop.variables.size() <= 8)
+  // Template terms also form lexicographic pairs with a scalar secondary.
+  if(options.ranking_templates)
     for(const auto &primary : ranking_template_terms(loop.variables))
       for(const auto &secondary : loop.variables)
         if(secondary.type() == primary.type())
