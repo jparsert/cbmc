@@ -36,6 +36,13 @@ struct affluence_search_optionst
   bool symbolic_shortcuts = true;
 };
 
+/// The proof search reached its configured deadline.
+class affluence_timeoutt : public std::runtime_error
+{
+public:
+  using std::runtime_error::runtime_error;
+};
+
 /// Search ranked path abstractions and check coverage and ordered composition.
 /// Throws affluence_inconclusivet if no certificate is found.
 affluence_certificatet prove_by_affluence(

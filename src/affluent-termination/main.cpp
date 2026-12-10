@@ -273,6 +273,8 @@ public:
                   << std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - start)
                        .count()
+                  << ", failed derived rank queries: "
+                  << solver.derived_rank_counterexamples
                   << '\n';
     };
     try
@@ -410,6 +412,12 @@ public:
       }
       print_stats();
       return CPROVER_EXIT_VERIFICATION_SAFE;
+    }
+    catch(const affluence_timeoutt &e)
+    {
+      std::cout << "TIMEOUT " << function << " (" << e.what() << ")\n";
+      print_stats();
+      return CPROVER_EXIT_VERIFICATION_INCONCLUSIVE;
     }
     catch(const affluence_inconclusivet &e)
     {
