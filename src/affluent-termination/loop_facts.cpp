@@ -820,3 +820,12 @@ exprt refine_ranking_invariant(
   }
   return conjunction(facts);
 }
+
+bool apply_ranking_invariant(
+  single_loop_modelt &loop,
+  const exprt &candidate,
+  const affluence_obligationst &solver)
+{
+  return loop.ranking_entry_states &&
+         apply_invariant(loop, *loop.ranking_entry_states, candidate, solver);
+}

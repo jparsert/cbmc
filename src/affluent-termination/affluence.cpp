@@ -535,29 +535,33 @@ std::vector<ranked_loop_relationt> cutpoint_rank_family(
 
 } // namespace
 
-static void check_arithmetic(
+// Keep the blocking formula so the scheduler can use a model of it to
+// propose invariants. Confirmed undefined behavior is a separate outcome.
+static std::pair<exprt, std::string> arithmetic_blocker(
   const single_loop_modelt &loop,
   const affluence_obligationst &solver)
 {
-  if(
-    !loop.zero_divisor_cases.empty() &&
-    !solver.unsatisfiable(disjunction(loop.zero_divisor_cases)))
-    throw affluence_inconclusivet("possible division or remainder by zero");
-
-  if(
-    !loop.undefined_shift_cases.empty() &&
-    !solver.unsatisfiable(disjunction(loop.undefined_shift_cases)))
-    throw affluence_inconclusivet("possible undefined shift");
-
   if(!loop.reachable_overflow_location.empty())
     throw affluence_inconclusivet(
       "reachable signed overflow, confirmed by concrete replay at " +
       loop.reachable_overflow_location);
-  if(
-    !loop.overflow_cases.empty() &&
-    !solver.unsatisfiable(disjunction(loop.overflow_cases)))
-    throw affluence_inconclusivet(
+  const auto check = [&](const exprt::operandst &cases, const char *reason)
+    -> std::pair<exprt, std::string>
+  {
+    auto failure = disjunction(cases);
+    if(!cases.empty() && !solver.unsatisfiable(failure))
+      return {std::move(failure), reason};
+    return {false_exprt(), {}};
+  };
+  auto failure = check(
+    loop.zero_divisor_cases, "possible division or remainder by zero");
+  if(failure.second.empty())
+    failure = check(loop.undefined_shift_cases, "possible undefined shift");
+  if(failure.second.empty())
+    failure = check(
+      loop.overflow_cases,
       "possible signed overflow in the loop model, reachability unconfirmed");
+  return failure;
 }
 
 /// Refine choices of ranked clauses and their order using concrete witnesses.
@@ -975,7 +979,8 @@ std::optional<affluence_certificatet> try_iterative_ranking(
   const single_loop_modelt &loop,
   const affluence_obligationst &solver,
   bool check_transitivity,
-  rank_deadlinet deadline)
+  rank_deadlinet deadline,
+  bool lexicographic)
 {
   const auto expired = [&]
   { return std::chrono::steady_clock::now() >= deadline; };
@@ -994,6 +999,10 @@ std::optional<affluence_certificatet> try_iterative_ranking(
     }
   }
   const auto steps = disjunction(exact);
+  auto remaining_steps = steps;
+  exprt equal_prefix = true_exprt();
+  exprt::operandst lexicographic_progress;
+  bool tuple_complete = false;
   std::optional<affluence_certificatet> proof;
   std::vector<std::vector<ranked_loop_relationt>> candidates(paths.size());
   const auto visit = [&](const exprt &term)
@@ -1009,6 +1018,31 @@ std::optional<affluence_certificatet> try_iterative_ranking(
           {{progress, progress}}, space, solver, check_transitivity);
         if(proof)
           return true;
+      }
+      if(lexicographic && !tuple_complete && !expired())
+      {
+        const auto next = space.post_value(term);
+        const auto equal = equal_exprt(next, term);
+        // A component must never move backwards on transitions left tied
+        // by previous components, and must resolve some of those ties.
+        if(
+          solver.unsatisfiable(and_exprt(
+            remaining_steps, not_exprt(or_exprt(progress, equal)))) &&
+          !solver.unsatisfiable(and_exprt(remaining_steps, progress)))
+        {
+          lexicographic_progress.push_back(and_exprt(equal_prefix, progress));
+          equal_prefix = conjunction(equal_prefix, equal);
+          remaining_steps = conjunction(steps, equal_prefix);
+          tuple_complete = solver.unsatisfiable(remaining_steps);
+          if(tuple_complete)
+          {
+            const auto rank = disjunction(lexicographic_progress);
+            proof = check_family(
+              {{rank, rank}}, space, solver, check_transitivity);
+            if(proof)
+              return true;
+          }
+        }
       }
       for(std::size_t i = 0; i < exact.size() && !expired(); ++i)
         if(solver.unsatisfiable(and_exprt(exact[i], not_exprt(progress))))
@@ -1154,53 +1188,124 @@ affluence_certificatet prove_by_affluence(
   bool check_transitivity,
   affluence_search_optionst options)
 {
-  check_arithmetic(loop, solver);
-  auto result =
-    search_for_certificate(loop, solver, check_transitivity, options);
-  if(result.proof)
-    return std::move(*result.proof);
-  std::optional<single_loop_modelt> refined;
+  if(loop.repeated_head_state)
+    throw affluence_inconclusivet(
+      "reachable cycle, confirmed by concrete replay");
+
+  auto model = loop;
+  const loop_relation_spacet space(model.variables);
   exprt invariant = true_exprt();
-  if(
-    options.path_rank_refinement && result.modeled_self_loop &&
-    loop.ranking_entry_states)
+  const auto deadline = options.iterative_rank_deadline;
+  const auto expired = [&]
+  { return deadline && std::chrono::steady_clock::now() >= *deadline; };
+  const auto complete = [&](affluence_certificatet proof)
   {
-    refined = loop;
-    invariant = refine_ranking_invariant(*refined, solver);
-    if(!invariant.is_true())
+    proof.ranking_invariant = invariant;
+    return proof;
+  };
+
+  bool tried_guard_facts = false;
+  while(true)
+  {
+    auto [blocker, reason] = arithmetic_blocker(model, solver);
+    const bool arithmetic_blocked = !reason.empty();
+    if(!arithmetic_blocked)
     {
-      result =
-        search_for_certificate(*refined, solver, check_transitivity, options);
+      if(expired())
+        throw affluence_timeoutt("before ranking search");
+      auto result =
+        search_for_certificate(model, solver, check_transitivity, options);
       if(result.proof)
+        return complete(std::move(*result.proof));
+
+      if(!result.modeled_self_loop)
       {
-        result.proof->ranking_invariant = invariant;
-        return std::move(*result.proof);
+        reason = result.unranked_path
+                   ? "no rank found for a feasible path"
+                   : (solver.transitive_only
+                        ? "no transitive union for the candidate families"
+                        : "no affluent ordering for the candidate families");
+        if(deadline && !expired())
+          if(auto proof = try_iterative_ranking(
+               model,
+               solver,
+               check_transitivity,
+               *deadline,
+               options.lexicographic))
+            return complete(std::move(*proof));
+        if(expired())
+          throw affluence_timeoutt(reason);
+        throw affluence_inconclusivet(reason);
+      }
+
+      exprt::operandst steps;
+      for(const auto &path : model.paths)
+        steps.push_back(space.exact_step(path));
+      exprt::operandst identity{disjunction(steps)};
+      for(const auto &variable : model.variables)
+        identity.emplace_back(equal_exprt(variable, space.post_value(variable)));
+      blocker = conjunction(identity);
+      reason = "modeled self-loop, reachability unconfirmed";
+    }
+
+    if(expired())
+      throw affluence_timeoutt(reason);
+    if(!options.path_rank_refinement || !model.ranking_entry_states)
+      throw affluence_inconclusivet(reason);
+
+    if(!deadline && arithmetic_blocked)
+      throw affluence_inconclusivet(reason);
+
+    if(!tried_guard_facts)
+    {
+      tried_guard_facts = true;
+      const auto facts = refine_ranking_invariant(model, solver);
+      if(!facts.is_true())
+      {
+        invariant = conjunction(invariant, facts);
+        continue;
       }
     }
-  }
-  if(result.modeled_self_loop)
-    throw affluence_inconclusivet(
-      loop.repeated_head_state
-        ? "reachable cycle, confirmed by concrete replay"
-        : "modeled self-loop, reachability unconfirmed");
-  if(options.iterative_rank_deadline)
-  {
-    if(
-      auto proof = try_iterative_ranking(
-        refined ? *refined : loop,
-        solver,
-        check_transitivity,
-        *options.iterative_rank_deadline))
+
+    if(!deadline)
+      throw affluence_inconclusivet(reason);
+
+    // Every strict rank rejects an identity step, and no rank can discharge
+    // an arithmetic failure. Grow predicates until we can exclude the
+    // blocking witness, then return to the ordinary certificate search.
+    affluence_obligationst::modelt witness;
+    if(solver.unsatisfiable(blocker, &witness))
+      continue;
+    const auto excludes_witness = [&](const exprt &candidate)
     {
-      proof->ranking_invariant = invariant;
-      return std::move(*proof);
-    }
-    if(std::chrono::steady_clock::now() >= *options.iterative_rank_deadline)
-      throw affluence_inconclusivet("iterative ranking time budget exhausted");
+      return !solver.unsatisfiable(and_exprt(blocker, not_exprt(candidate)));
+    };
+    const auto try_fact = [&](const exprt &candidate)
+    {
+      if(expired() || !excludes_witness(candidate) ||
+         !apply_ranking_invariant(model, candidate, solver))
+        return false;
+      invariant = conjunction(invariant, candidate);
+      return true;
+    };
+    const auto visit = [&](const exprt &term)
+    {
+      const auto zero = from_integer(0, term.type());
+      if(try_fact(equal_exprt(term, zero)) ||
+         try_fact(notequal_exprt(term, zero)))
+        return true;
+      for(const auto &value : witness)
+        if(value.second.type() == term.type())
+          for(const auto &order : {ID_lt, ID_le, ID_gt, ID_ge})
+            if(try_fact(binary_relation_exprt(term, order, value.second)))
+              return true;
+      return false;
+    };
+    if(enumerate_rank_terms(
+         model, space, solver, *deadline, visit, [] { return false; }))
+      continue;
+    if(expired())
+      throw affluence_timeoutt(reason);
+    throw affluence_inconclusivet(reason);
   }
-  if(result.unranked_path)
-    throw affluence_inconclusivet("no rank found for a feasible path");
-  throw affluence_inconclusivet(
-    solver.transitive_only ? "no transitive union for the candidate families"
-                           : "no affluent ordering for the candidate families");
 }

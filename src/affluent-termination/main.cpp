@@ -413,6 +413,12 @@ public:
       print_stats();
       return CPROVER_EXIT_VERIFICATION_SAFE;
     }
+    catch(const affluence_timeoutt &e)
+    {
+      std::cout << "TIMEOUT " << function << " (" << e.what() << ")\n";
+      print_stats();
+      return CPROVER_EXIT_VERIFICATION_INCONCLUSIVE;
+    }
     catch(const affluence_inconclusivet &e)
     {
       std::cout << "UNKNOWN " << function << " (" << e.what() << ")\n";

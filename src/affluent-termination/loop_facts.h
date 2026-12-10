@@ -57,4 +57,10 @@ exprt refine_ranking_invariant(
   single_loop_modelt &,
   const affluence_obligationst &);
 
+/// Check a synthesized predicate on entry and every modeled back edge.
+bool apply_ranking_invariant(
+  single_loop_modelt &,
+  const exprt &,
+  const affluence_obligationst &);
+
 #endif
