@@ -7,6 +7,9 @@
 
 #include "loop_model.h"
 
+#include <chrono>
+#include <functional>
+
 class loop_relation_spacet;
 class message_handlert;
 class namespacet;
@@ -42,14 +45,22 @@ public:
   bool unsatisfiable(const exprt &, modelt *model = nullptr) const;
   exprt simplify(exprt) const;
 
+  /// Abandon an optional candidate if a solver query cannot finish in budget.
+  bool try_speculative(
+    std::optional<std::chrono::steady_clock::time_point> deadline,
+    const std::function<void()> &attempt) const;
+
   mutable std::size_t composition_queries = 0;
   mutable std::size_t composition_cache_hits = 0;
   mutable std::size_t shortcut_attempts = 0;
   mutable std::size_t symbolic_shortcut_attempts = 0;
   mutable std::size_t symbolic_shortcut_successes = 0;
+  mutable std::size_t speculative_queries_abandoned = 0;
   mutable std::size_t family_selection_queries = 0;
 
 private:
+  mutable std::optional<std::chrono::steady_clock::time_point>
+    speculative_deadline;
   const namespacet &ns;
   message_handlert &messages;
 };

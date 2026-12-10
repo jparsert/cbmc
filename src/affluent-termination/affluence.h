@@ -21,6 +21,7 @@ struct affluence_certificatet
   std::vector<ranked_loop_relationt> relations;
   std::optional<bool> transitive_union;
   exprt ranking_invariant = true_exprt();
+  const char *strategy = "path-family";
 };
 
 /// Independent switches for comparing candidate searches.

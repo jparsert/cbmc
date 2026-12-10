@@ -275,6 +275,8 @@ public:
                        .count()
                   << ", failed derived rank queries: "
                   << solver.derived_rank_counterexamples
+                  << ", speculative queries abandoned: "
+                  << solver.speculative_queries_abandoned
                   << '\n';
     };
     try
@@ -405,6 +407,8 @@ public:
           std::cout << "certificate obligation " << i + 1
                     << ": relations: " << proofs[i].relations.size()
                     << ", relation symbols: " << symbols << '\n';
+          std::cout << "certificate strategy " << i + 1 << ": "
+                    << proofs[i].strategy << '\n';
         }
         std::cout << "certificate relations: " << total_relations
                   << ", certificate relation symbols: " << total_symbols

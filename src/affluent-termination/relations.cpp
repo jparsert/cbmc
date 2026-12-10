@@ -11,16 +11,66 @@
 #include <solvers/flattening/bv_pointers.h>
 #include <solvers/sat/satcheck.h>
 
+namespace
+{
+struct speculative_query_inconclusivet
+{
+};
+}
+
+bool affluence_obligationst::try_speculative(
+  std::optional<std::chrono::steady_clock::time_point> deadline,
+  const std::function<void()> &attempt) const
+{
+  struct restore_deadlinet
+  {
+    std::optional<std::chrono::steady_clock::time_point> &current;
+    std::optional<std::chrono::steady_clock::time_point> previous;
+    ~restore_deadlinet()
+    {
+      current = previous;
+    }
+  } restore{speculative_deadline, speculative_deadline};
+  speculative_deadline =
+    deadline.value_or(std::chrono::steady_clock::time_point::max());
+  try
+  {
+    attempt();
+    return true;
+  }
+  catch(const speculative_query_inconclusivet &)
+  {
+    ++speculative_queries_abandoned;
+    return false;
+  }
+}
+
 bool affluence_obligationst::unsatisfiable(const exprt &formula, modelt *model)
   const
 {
-  ++sat_queries;
   satcheckt sat(messages);
   bv_pointerst bv(ns, sat, messages);
   bv.set_to_true(formula);
+  if(speculative_deadline)
+  {
+    // The SAT backend takes whole seconds. Leave a subsecond remainder for
+    // other proof strategies instead of starting another speculative query.
+    if(
+      *speculative_deadline - std::chrono::steady_clock::now() <
+      std::chrono::seconds(1))
+      throw speculative_query_inconclusivet{};
+    sat.set_time_limit_seconds(1);
+  }
+  ++sat_queries;
   const auto result = bv();
   if(result == decision_proceduret::resultt::D_ERROR)
+  {
+    // MiniSat reports an interrupted solve as an error. It establishes
+    // neither coverage nor a counterexample, so discard this candidate.
+    if(speculative_deadline)
+      throw speculative_query_inconclusivet{};
     throw affluence_inconclusivet("decision procedure returned an error");
+  }
   if(model && result == decision_proceduret::resultt::D_SATISFIABLE)
     for(const auto &symbol : find_symbols(formula))
     {

@@ -379,17 +379,22 @@ eligible updates. The relaxed clause keeps the guard and other updates and
 allows any strict progress in the rank. Disable these extra families with
 `--no-path-generalization`.
 
-If the path search fails, the tool tries scalar lexicographic pairs with
-independent directions. Disable all lexicographic synthesis with
-`--no-lexicographic`. The final
-search uses expression generators registered in `ranking_template_terms()`
+If the initial path families fail, the tool tries scalar lexicographic pairs
+with independent directions before attempting shortcut repair. A pair that
+covers every loop step becomes one relation ordered by the strict
+lexicographic rank. Disable all lexicographic synthesis with
+`--no-lexicographic`. The pair search also uses expression generators
+registered in `ranking_template_terms()`
 in `relation_synthesis.cpp`. Disable those generators with
 `--no-ranking-templates`. The registry currently produces unsigned terms of the form
 `M = max(u, trunc_sub(v, c))`, with same-width variables and offsets 0, 1
 and 2. Subtraction saturates at zero. For each eligible scalar secondary
-rank `s`, it tests the two clauses `M′ < M` and `s′ < s && M′ <= M`.
+rank `s`, it tests `M′ < M || (M′ = M && s′ < s)`.
 The original CHOICE regression needs no annotations. The tool selects
-`u = x`, `v = y`, `c = 1` and `s = x`. Their union is transitive.
+`u = x`, `v = y`, `c = 1` and `s = x`. The resulting relation is transitive.
+Optional shortcut queries use a one-second SAT limit where supported by the
+backend. Interrupted queries abandon the candidate and leave other proofs
+available to the search.
 Use `--require-transitivity` to restrict accepted proofs to transitive
 unions, and `--stats` to print candidate and solver counts and analysis time.
 

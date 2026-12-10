@@ -12,6 +12,7 @@
 #include "symbolic_shortcuts.h"
 
 #include <algorithm>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -710,7 +711,8 @@ static std::optional<affluence_certificatet> try_path_ranks(
   affluence_search_optionst options,
   const path_ranking_synthesist *extended,
   bool &unranked,
-  std::vector<ranked_loop_relationt> &pool)
+  std::vector<ranked_loop_relationt> &pool,
+  const std::function<std::optional<affluence_certificatet>()> &try_global_pair)
 {
   const auto ranked = rank_paths(
     loop, space, solver, options.path_generalization, extended, unranked);
@@ -836,20 +838,34 @@ static std::optional<affluence_certificatet> try_path_ranks(
     if(auto proof = check())
       return proof;
   }
-  // Keep the existing family search first and bound extra synthesis work.
+  // Give a whole-loop rank a chance before attempting shortcut repairs.
+  if(auto proof = try_global_pair())
+    return proof;
+
   std::size_t remaining = 4;
   if(!solver.transitive_only)
     for(const auto &failed : failed_families)
-      if(
-        auto proof = repair_family(
+    {
+      if(remaining == 0)
+        break;
+      std::optional<affluence_certificatet> proof;
+      const auto repair = [&]
+      {
+        proof = repair_family(
           failed.first,
           failed.second,
           space,
           solver,
           check_transitivity,
           cache,
-          remaining))
+          remaining);
+      };
+      if(solver.try_speculative(options.iterative_rank_deadline, repair) && proof)
+      {
+        proof->strategy = "concrete-shortcut";
         return proof;
+      }
+    }
   // Keep the concrete repair baseline intact. Try symbolic repairs only
   // after it fails, rechecking the enlarged family in the active proof mode.
   std::size_t symbolic_budget = 8;
@@ -864,20 +880,37 @@ static std::optional<affluence_certificatet> try_path_ranks(
                                    std::chrono::steady_clock::now() >=
                                      *options.iterative_rank_deadline))
           return {};
-        for(const auto &shortcut : symbolic_shortcuts(
-              loop, space, solver, failed.first, witness, symbolic_budget))
+        std::vector<ranked_loop_relationt> shortcuts;
+        const auto synthesize = [&]
         {
+          shortcuts = symbolic_shortcuts(
+            loop, space, solver, failed.first, witness, symbolic_budget);
+        };
+        if(!solver.try_speculative(options.iterative_rank_deadline, synthesize))
+          continue;
+
+        for(const auto &shortcut : shortcuts)
+        {
+          if(symbolic_budget == 0)
+            return {};
           if(!tried.insert(shortcut.clause).second)
             continue;
           --symbolic_budget;
           ++solver.symbolic_shortcut_attempts;
           auto candidate = failed.first;
           candidate.push_back(shortcut);
-          if(
-            auto proof = check_family(
-              candidate, space, solver, check_transitivity, &cache))
+          std::optional<affluence_certificatet> proof;
+          const auto check_shortcut = [&]
+          {
+            proof =
+              check_family(candidate, space, solver, check_transitivity, &cache);
+          };
+          if(!solver.try_speculative(options.iterative_rank_deadline, check_shortcut))
+            continue;
+          if(proof)
           {
             ++solver.symbolic_shortcut_successes;
+            proof->strategy = "symbolic-shortcut";
             return proof;
           }
         }
@@ -886,8 +919,7 @@ static std::optional<affluence_certificatet> try_path_ranks(
   return {};
 }
 
-// Both clauses carry a strict finite-width rank. The weaker primary
-// comparison on the secondary clause allows either clause to cover a step.
+// Cover the entire loop with one relation that decreases a finite tuple.
 std::optional<affluence_certificatet> check_rank_pair(
   const exprt &steps,
   const exprt &primary,
@@ -906,16 +938,15 @@ std::optional<affluence_certificatet> check_rank_pair(
     space.post_value(secondary),
     secondary_increasing ? ID_gt : ID_lt,
     secondary);
-  // Using non-strict progress here gives the same union as the usual
-  // lexicographic comparison with equality in the second clause.
-  const and_exprt guarded(
-    second,
-    binary_relation_exprt(next, primary_increasing ? ID_ge : ID_le, primary));
-  if(!solver.unsatisfiable(
-       and_exprt(steps, not_exprt(or_exprt(first, guarded)))))
+  const auto progress =
+    or_exprt(first, and_exprt(equal_exprt(next, primary), second));
+  if(!solver.unsatisfiable(and_exprt(steps, not_exprt(progress))))
     return {};
-  return check_family(
-    {{first, first}, {guarded, second}}, space, solver, check_transitivity);
+  auto proof =
+    check_family({{progress, progress}}, space, solver, check_transitivity);
+  if(proof)
+    proof->strategy = "global-lexicographic-pair";
+  return proof;
 }
 
 static std::optional<affluence_certificatet> try_global_rank_pairs(
@@ -1114,6 +1145,22 @@ rank_search_resultt search_for_certificate(
   const loop_relation_spacet space(loop.variables);
   bool unranked = false;
   std::vector<ranked_loop_relationt> pool;
+  exprt::operandst paths;
+  for(const auto &path : loop.paths)
+    paths.push_back(space.exact_step(path));
+  const auto steps = disjunction(paths);
+
+  // The path search invokes this before repair. If path ranking failed
+  // earlier, try it here as well, at most once for this loop model.
+  bool tried_global_pair = false;
+  const auto try_global_pair = [&]() -> std::optional<affluence_certificatet>
+  {
+    if(tried_global_pair)
+      return {};
+    tried_global_pair = true;
+    return try_global_rank_pairs(
+      loop, solver, space, steps, check_transitivity, options);
+  };
   if(
     auto proof = try_path_ranks(
       loop,
@@ -1123,16 +1170,10 @@ rank_search_resultt search_for_certificate(
       options,
       nullptr,
       unranked,
-      pool))
+      pool,
+      try_global_pair))
     return {std::move(proof), false, false};
-
-  exprt::operandst paths;
-  for(const auto &path : loop.paths)
-    paths.push_back(space.exact_step(path));
-  const auto steps = disjunction(paths);
-  if(
-    auto proof = try_global_rank_pairs(
-      loop, solver, space, steps, check_transitivity, options))
+  if(auto proof = try_global_pair())
     return {std::move(proof), false, false};
 
   if(unranked)
@@ -1153,7 +1194,10 @@ rank_search_resultt search_for_certificate(
       if(
         auto proof = check_family(
           {{*progress, *progress}}, space, solver, check_transitivity))
+      {
+        proof->strategy = "global-derived-rank";
         return {std::move(proof), false, false};
+      }
     if(unranked)
       if(
         auto proof = try_path_ranks(
@@ -1164,7 +1208,8 @@ rank_search_resultt search_for_certificate(
           options,
           &extended,
           unranked,
-          pool))
+          pool,
+          try_global_pair))
         return {std::move(proof), false, false};
   }
   if(!pool.empty())
@@ -1179,7 +1224,10 @@ rank_search_resultt search_for_certificate(
         check_transitivity,
         cache,
         options.iterative_rank_deadline))
+    {
+      proof->strategy = "family-selection";
       return {std::move(proof), false, false};
+    }
   }
   return {{}, unranked, false};
 }
@@ -1235,7 +1283,10 @@ affluence_certificatet prove_by_affluence(
                check_transitivity,
                *deadline,
                options.lexicographic))
+          {
+            proof->strategy = "iterative-ranking";
             return complete(std::move(*proof));
+          }
         if(expired())
           throw affluence_timeoutt(reason);
         throw affluence_inconclusivet(reason);
