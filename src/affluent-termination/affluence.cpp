@@ -1180,7 +1180,9 @@ affluence_certificatet prove_by_affluence(
   }
   if(result.modeled_self_loop)
     throw affluence_inconclusivet(
-      "modeled self-loop, reachability unconfirmed");
+      loop.repeated_head_state
+        ? "reachable cycle, confirmed by concrete replay"
+        : "modeled self-loop, reachability unconfirmed");
   if(options.iterative_rank_deadline)
   {
     if(

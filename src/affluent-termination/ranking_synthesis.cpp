@@ -214,6 +214,12 @@ path_ranking_synthesist::find_progress(const exprt &steps) const
     for(bool increasing : {false, true})
       derived.push_back({term, space.post_value(term), increasing});
 
+  // Try guard distances before bit projections. Scalar ranks have already
+  // been tried by the caller.
+  std::stable_partition(derived.begin(), derived.end(), [](const auto &term) {
+    return term.before.id() == ID_minus;
+  });
+
   std::size_t remaining = max_rank_queries;
   const auto implies = [&](const exprt &condition)
   {
@@ -222,7 +228,11 @@ path_ranking_synthesist::find_progress(const exprt &steps) const
     --remaining;
     --rank_queries_left;
     ++solver.derived_rank_queries;
-    return solver.unsatisfiable(and_exprt(steps, not_exprt(condition)));
+    const bool holds =
+      solver.unsatisfiable(and_exprt(steps, not_exprt(condition)));
+    if(!holds)
+      ++solver.derived_rank_counterexamples;
+    return holds;
   };
   for(const auto &term : derived)
     if(const auto progress = term.strict(); implies(progress))
@@ -253,12 +263,15 @@ path_ranking_synthesist::find_progress(const exprt &steps) const
         (i >= derived.size() && j >= derived.size()) ||
         primary.before == components[j].before)
         continue;
-      const auto rank = or_exprt(
+      // The first component is already nondecreasing in its direction.
+      // Check the second component only on transitions where it ties.
+      const auto tie = equal_exprt(primary.after, primary.before);
+      if(!implies(or_exprt(not_exprt(tie), components[j].strict())))
+        continue;
+      return or_exprt(
         strict,
         and_exprt(
           equal_exprt(primary.after, primary.before), components[j].strict()));
-      if(implies(rank))
-        return rank;
     }
   }
   return {};

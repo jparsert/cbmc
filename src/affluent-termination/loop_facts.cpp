@@ -249,6 +249,32 @@ void collect_relational_facts(
     }
 }
 
+/// The overflow checks have already been translated to loop-head expressions
+/// by substituting the assignments before each check.
+void collect_overflow_facts(
+  single_loop_modelt &loop,
+  const exprt::operandst &failures,
+  const exprt &entry,
+  const affluence_obligationst &solver)
+{
+  std::set<exprt> tried;
+  for(std::size_t i = 0; i < failures.size() && tried.size() < 16; ++i)
+  {
+    if(solver.unsatisfiable(loop.overflow_cases[i]))
+      continue;
+    const auto &failure = failures[i];
+    // Try the operation's safety condition first, then its guarded form.
+    // The guarded form allows unsafe operands when the operation is skipped.
+    const auto &operation = to_and_expr(failure).op1();
+    for(const auto *bad : {&operation, &failure})
+    {
+      auto safe = solver.simplify(not_exprt(*bad));
+      if(tried.insert(safe).second && apply_invariant(loop, entry, safe, solver))
+        loop.relational_fact = conjunction(loop.relational_fact, safe);
+    }
+  }
+}
+
 /// Check two base iterations and one induction step over the loop model.
 /// Safety includes exit paths. The ranking search still checks all modeled
 /// back edges, so this proof does not need to export a new transition model.
@@ -278,17 +304,19 @@ bool prove_overflow_freedom(
      space.post_value(next_bad)}));
 }
 
-/// Confirm overflow on a bounded replay from function entry. A replay stops
-/// at any unknown input, unsupported effect, or failed preceding assertion.
-std::string replay_overflow(
+/// Replay deterministic scalar instructions from function entry. Stop at
+/// unknown input, unsupported effects, or a failed assertion.
+std::string replay_from_entry(
   const goto_programt &body,
   pct head,
   pct latch,
   const namespacet &ns,
-  const affluence_obligationst &solver)
+  const affluence_obligationst &solver,
+  bool &repeated_head_state)
 {
   prefix_evaluatort eval(ns);
   iteration_patht path;
+  std::vector<replace_symbolt::expr_mapt> head_states;
   auto pc = body.instructions.begin();
   auto read_constant = [&](const exprt &expr) -> std::optional<exprt>
   {
@@ -303,6 +331,19 @@ std::string replay_overflow(
   for(std::size_t visits = 0; visits < 128 && pc != body.instructions.end();
       ++visits)
   {
+    if(pc == head)
+    {
+      // Compare every tracked local, including locals absent from the model.
+      const auto &state = path.updates.get_expr_map();
+      if(
+        std::find(head_states.begin(), head_states.end(), state) !=
+        head_states.end())
+      {
+        repeated_head_state = true;
+        return {};
+      }
+      head_states.push_back(state);
+    }
     if(pc->is_goto() || pc->is_assume() || pc->is_assert())
     {
       const auto condition = read_constant(pc->condition());
@@ -400,6 +441,9 @@ void apply_loop_facts(
   auto entry = first_head_states(body, head, latch, loop.variables, ns);
   if(!entry)
     return;
+  // Save the original guard and operation before loop facts wrap the check.
+  const auto original_overflow_cases =
+    options.relational ? loop.overflow_cases : exprt::operandst{};
   if(options.ranking_refinement && !entry->is_true())
     loop.ranking_entry_states = *entry;
   if(options.intervals)
@@ -421,7 +465,11 @@ void apply_loop_facts(
     !solver.unsatisfiable(disjunction(loop.overflow_cases)))
   {
     if(options.relational)
-      collect_relational_facts(loop, *entry, solver);
+    {
+      collect_overflow_facts(loop, original_overflow_cases, *entry, solver);
+      if(!solver.unsatisfiable(disjunction(loop.overflow_cases)))
+        collect_relational_facts(loop, *entry, solver);
+    }
     if(
       options.overflow_induction &&
       !solver.unsatisfiable(disjunction(loop.overflow_cases)) &&
@@ -430,9 +478,16 @@ void apply_loop_facts(
       loop.overflow_cases.clear();
       loop.overflow_proved_by_induction = true;
     }
-    if(!solver.unsatisfiable(disjunction(loop.overflow_cases)))
-      loop.reachable_overflow_location =
-        replay_overflow(body, head, latch, ns, solver);
+  }
+  if(
+    options.ranking_refinement ||
+    ((options.relational || options.overflow_induction) &&
+     !solver.unsatisfiable(disjunction(loop.overflow_cases))))
+  {
+    const auto overflow = replay_from_entry(
+      body, head, latch, ns, solver, loop.repeated_head_state);
+    if(!loop.overflow_cases.empty())
+      loop.reachable_overflow_location = overflow;
   }
 }
 

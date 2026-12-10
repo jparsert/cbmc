@@ -273,6 +273,8 @@ public:
                   << std::chrono::duration<double>(
                        std::chrono::steady_clock::now() - start)
                        .count()
+                  << ", failed derived rank queries: "
+                  << solver.derived_rank_counterexamples
                   << '\n';
     };
     try
