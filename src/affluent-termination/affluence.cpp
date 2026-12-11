@@ -16,6 +16,25 @@
 #include <map>
 #include <set>
 
+// Each disjunct of a synthesized lexicographic comparison ends in the
+// strict comparison for that component. Lean checks the clause against
+// the resulting tuple order, including all the preceding equality tests.
+void collect_rank_components(
+  const exprt &progress,
+  std::vector<const exprt *> &components)
+{
+  if(progress.id() == ID_or)
+  {
+    for(const auto &part : progress.operands())
+      collect_rank_components(part, components);
+    return;
+  }
+  const auto *strict = &progress;
+  while(strict->id() == ID_and && !strict->operands().empty())
+    strict = &strict->operands().back();
+  components.push_back(strict);
+}
+
 namespace
 {
 struct ranked_patht
@@ -382,6 +401,7 @@ std::optional<affluence_certificatet> check_family(
   composition_cachet *shared_cache = nullptr,
   std::vector<modelt> *failure_witnesses = nullptr)
 {
+  ++solver.families_checked;
   std::vector<exprt> family;
   for(const auto &candidate : candidates)
     family.push_back(candidate.clause);
@@ -630,6 +650,7 @@ std::optional<affluence_certificatet> select_affluent_family(
       }
     }
     std::sort(ordered.begin(), ordered.end());
+    ++solver.families_checked;
 
     std::vector<exprt> family;
     for(const auto &entry : ordered)

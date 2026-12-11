@@ -26,6 +26,14 @@ function(nested_case name file entry strategy status pattern)
   set_tests_properties(affluent-termination-nested-${name}
     PROPERTIES LABELS affluent-termination TIMEOUT 30)
 endfunction()
+nested_case(metrics alternating run compositional 0
+  "certificate metrics 1: rank symbols: 2, max rank arity: 1, transitive: no"
+  --stats --also-check-transitive)
+nested_case(metrics-positive countdown run compositional 0
+  "transitive: yes" --stats --also-check-transitive)
+nested_case(metrics-lex scalar-lexicographic run compositional 0
+  "max rank arity: 2, transitive: yes"
+  --stats --require-transitivity --no-ranking-templates)
 nested_case(off nested run off 5 "nested or overlapping loops")
 foreach(strategy IN ITEMS compositional cutpoints)
   nested_case(${strategy} nested run ${strategy} 0 "TERMINATING")

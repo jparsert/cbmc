@@ -56,8 +56,10 @@ std::optional<exprt> affluence_obligationst::synthesize_progress(
 
         cext example(cext::violation_typet::cex_other);
         ++sat_queries;
+        const auto start = std::chrono::steady_clock::now();
         auto result = cegis_verifiert::verify_relation(
           and_exprt(step, not_exprt(progress)), symbols, ns, messages, example);
+        solver_time += std::chrono::steady_clock::now() - start;
         if(result == decision_proceduret::resultt::D_UNSATISFIABLE)
           return progress;
         if(result == decision_proceduret::resultt::D_ERROR)

@@ -121,7 +121,8 @@ class affluent_optionst : public parse_options_baset
 public:
   affluent_optionst(int argc, const char **argv)
     : parse_options_baset(
-        "(function):(nondet-function):(export-lean-certificate):(show-proof)(check-transitivity)("
+        "(function):(nondet-function):(export-lean-certificate):(show-proof)"
+        "(check-transitivity)(also-check-transitive)("
         "require-transitivity)("
         "no-interval-facts)(no-first-entry)(no-relational-facts)(no-overflow-"
         "induction)(no-inner-entry-facts)(no-inner-exit-inequalities)(no-supporting-invariants)(no-"
@@ -146,6 +147,7 @@ public:
       << "  --show-proof          print the ordered relations (#next = "
          "post-state)\n"
       << "  --check-transitivity  test the union of the accepted relations\n"
+      << "  --also-check-transitive  check unions after proof search\n"
       << "  --require-transitivity  search for a transitive union\n"
       << "  --no-interval-facts   disable loop-head interval bounds\n"
       << "  --no-first-entry      disable the first-iteration feasibility "
@@ -255,6 +257,8 @@ public:
       if(cmdline.isset("stats"))
         std::cout << "rank pairs tried: " << solver.rank_pairs_tried
                   << ", SAT calls: " << solver.sat_queries
+                  << ", solver seconds: " << solver.solver_time.count()
+                  << ", families checked: " << solver.families_checked
                   << ", derived rank queries: " << solver.derived_rank_queries
                   << ", split paths: " << solver.split_paths
                   << ", iterative rank terms: " << solver.iterative_rank_terms
@@ -342,6 +346,45 @@ public:
         proofs.push_back(prove_by_affluence(
           loop, solver, cmdline.isset("check-transitivity"), search));
 
+      if(cmdline.isset("stats"))
+        std::cout << "search seconds: "
+                  << std::chrono::duration<double>(
+                       std::chrono::steady_clock::now() - start)
+                       .count()
+                  << '\n';
+
+      // Keep portfolio diagnostics outside the shared search budget and
+      // solver counters. The wall-clock limit still covers the full process.
+      if(cmdline.isset("also-check-transitive") && !solver.transitive_only)
+      {
+        const affluence_obligationst diagnostic(ns, ui_message_handler);
+        const auto begin = std::chrono::steady_clock::now();
+        for(std::size_t i = 0; i < proofs.size(); ++i)
+        {
+          auto &proof = proofs[i];
+          if(proof.transitive_union.has_value())
+            continue;
+          const loop_relation_spacet space(loops[i].variables);
+          exprt::operandst clauses;
+          for(const auto &relation : proof.relations)
+            clauses.push_back(relation.clause);
+          const auto joined = disjunction(clauses);
+          diagnostic.try_speculative({}, [&] {
+            proof.transitive_union = diagnostic.unsatisfiable(and_exprt(
+              joined,
+              space.on_middle_and_last(joined),
+              not_exprt(space.on_first_and_last(joined))));
+          });
+        }
+        if(cmdline.isset("stats"))
+          std::cout << "diagnostic SAT calls: " << diagnostic.sat_queries
+                    << ", diagnostic seconds: "
+                    << std::chrono::duration<double>(
+                         std::chrono::steady_clock::now() - begin)
+                         .count()
+                    << '\n';
+      }
+
       if(const auto file = cmdline.value_opt("export-lean-certificate"))
       {
         const auto generated = lean_certificate(loops, proofs);
@@ -400,8 +443,26 @@ public:
         for(std::size_t i = 0; i < proofs.size(); ++i)
         {
           std::size_t symbols = 0;
+          std::size_t rank_symbols = 0, max_arity = 0;
           for(const auto &relation : proofs[i].relations)
+          {
             symbols += relation_symbols(relation.clause);
+            std::vector<const exprt *> components;
+            collect_rank_components(relation.progress, components);
+            max_arity = std::max(max_arity, components.size());
+            for(const auto *component : components)
+              rank_symbols += relation_symbols(component->operands().at(1));
+          }
+          const auto transitive = proofs[i].transitive_union;
+          const char *status = cmdline.isset("also-check-transitive")
+                                 ? "unknown"
+                                 : "unchecked";
+          if(transitive.has_value())
+            status = *transitive ? "yes" : "no";
+          std::cout << "certificate metrics " << i + 1
+                    << ": rank symbols: " << rank_symbols
+                    << ", max rank arity: " << max_arity
+                    << ", transitive: " << status << '\n';
           total_relations += proofs[i].relations.size();
           total_symbols += symbols;
           std::cout << "certificate obligation " << i + 1

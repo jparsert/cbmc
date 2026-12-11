@@ -183,25 +183,6 @@ std::string rank(
   return value;
 }
 
-// Each disjunct of a synthesized lexicographic comparison ends in the
-// strict comparison for that component. Lean checks the clause against
-// the resulting tuple order, including all the preceding equality tests.
-void collect_rank_components(
-  const exprt &progress,
-  std::vector<const exprt *> &components)
-{
-  if(progress.id() == ID_or)
-  {
-    for(const auto &part : progress.operands())
-      collect_rank_components(part, components);
-    return;
-  }
-  const auto *strict = &progress;
-  while(strict->id() == ID_and && !strict->operands().empty())
-    strict = &strict->operands().back();
-  components.push_back(strict);
-}
-
 void emit_rank_proof(
   std::ostream &out,
   const exprt &progress,

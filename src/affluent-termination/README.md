@@ -56,6 +56,7 @@ and affluence.
 | `--no-sequential-loops` | Limit the function to at most one loop head. This also rules out multiple heads when a nested strategy is selected. |
 | `--no-inline-helpers` | Skip inlining of direct, nonrecursive helpers. Calls left in the selected function can lead to `UNKNOWN`. |
 | `--require-transitivity` | Accept only candidate unions that pass a direct transitivity check. This bypasses the affluence ordering search and its shortcut repair. Works with both nested strategies. |
+| `--also-check-transitive` | Test each accepted union after all obligations succeed. The SAT backend gets one second per diagnostic query. An inconclusive query leaves the proof intact. Search counters exclude this check. |
 | `--check-transitivity` | Run a diagnostic transitivity check on each accepted union. The diagnostic can say `no` alongside `TERMINATING` when the default affluence check succeeds. In transitivity mode the proof already supplies this check. |
 | `--export-lean-certificate FILE` | Write Lean definitions and proof obligations for the analyzed transition model and its ordered certificate. See the [Lean project instructions](../../../formal_lean/README.md#automatic-certificate-export). |
 | `--show-proof` | Print the accepted relations and their strict ranks, any accepted facts, and the cutpoint state when used. `#next` identifies a post-state variable. |
@@ -113,7 +114,12 @@ With `--stats`, successful runs report relation count and relation-symbol
 count per obligation and in total. The symbol count is the number of nodes
 in the accepted relation expression trees, counting repeated occurrences,
 operators, constants and variables. Ranking expressions and inferred facts
-are excluded. UNKNOWN runs do not report certificate counts.
+are excluded as separate objects. The per-obligation metrics also report
+the winning strategy, the maximum tuple arity, and the total expression
+tree size of pre-state rank components across all clauses. Repeated terms
+count repeatedly. A scalar has arity one and an empty family has arity zero.
+Union status is `yes`, `no`, `unknown` (inconclusive) or `unchecked`.
+UNKNOWN runs do not report certificate counts.
 
 ## Proof search
 

@@ -9,6 +9,11 @@
 
 #include <chrono>
 
+/// Extract the strict comparisons in a scalar or lexicographic rank.
+void collect_rank_components(
+  const exprt &progress,
+  std::vector<const exprt *> &components);
+
 struct ranked_loop_relationt
 {
   exprt clause;

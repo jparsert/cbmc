@@ -62,7 +62,9 @@ bool affluence_obligationst::unsatisfiable(const exprt &formula, modelt *model)
     sat.set_time_limit_seconds(1);
   }
   ++sat_queries;
+  const auto start = std::chrono::steady_clock::now();
   const auto result = bv();
+  solver_time += std::chrono::steady_clock::now() - start;
   if(result == decision_proceduret::resultt::D_ERROR)
   {
     // MiniSat reports an interrupted solve as an error. It establishes
