@@ -122,9 +122,9 @@ std::optional<std::vector<ranked_patht>> rank_paths(
   const affluence_obligationst &solver,
   bool generalize,
   const path_ranking_synthesist *extended,
-  bool &unranked)
+  std::optional<exprt> &unranked)
 {
-  unranked = false;
+  unranked.reset();
   std::vector<ranked_patht> result;
   std::vector<std::pair<const iteration_patht *, exprt>> feasible;
   std::map<unsigned, exprt::operandst> outgoing;
@@ -171,7 +171,7 @@ std::optional<std::vector<ranked_patht>> rank_paths(
                        : std::vector<ranked_patht>{};
         if(parts.empty())
         {
-          unranked = true;
+          unranked = exact;
           return {};
         }
         for(auto &part : parts)
@@ -731,7 +731,7 @@ static std::optional<affluence_certificatet> try_path_ranks(
   bool check_transitivity,
   affluence_search_optionst options,
   const path_ranking_synthesist *extended,
-  bool &unranked,
+  std::optional<exprt> &unranked,
   std::vector<ranked_loop_relationt> &pool,
   const std::function<std::optional<affluence_certificatet>()> &try_global_pair)
 {
@@ -1026,7 +1026,7 @@ namespace
 struct rank_search_resultt
 {
   std::optional<affluence_certificatet> proof;
-  bool unranked_path;
+  std::optional<exprt> unranked;
   bool modeled_self_loop;
 };
 
@@ -1164,7 +1164,7 @@ rank_search_resultt search_for_certificate(
   affluence_search_optionst options)
 {
   const loop_relation_spacet space(loop.variables);
-  bool unranked = false;
+  std::optional<exprt> unranked;
   std::vector<ranked_loop_relationt> pool;
   exprt::operandst paths;
   for(const auto &path : loop.paths)
@@ -1193,9 +1193,9 @@ rank_search_resultt search_for_certificate(
       unranked,
       pool,
       try_global_pair))
-    return {std::move(proof), false, false};
+    return {std::move(proof), {}, false};
   if(auto proof = try_global_pair())
-    return {std::move(proof), false, false};
+    return {std::move(proof), {}, false};
 
   if(unranked)
   {
@@ -1205,7 +1205,7 @@ rank_search_resultt search_for_certificate(
     for(const auto &v : loop.variables)
       identity.emplace_back(equal_exprt(v, space.post_value(v)));
     if(!solver.unsatisfiable(conjunction(identity)))
-      return {{}, true, true};
+      return {{}, {}, true};
   }
   if(options.path_rank_refinement)
   {
@@ -1217,7 +1217,7 @@ rank_search_resultt search_for_certificate(
           {{*progress, *progress}}, space, solver, check_transitivity))
       {
         proof->strategy = "global-derived-rank";
-        return {std::move(proof), false, false};
+        return {std::move(proof), {}, false};
       }
     if(unranked)
       if(
@@ -1231,7 +1231,7 @@ rank_search_resultt search_for_certificate(
           unranked,
           pool,
           try_global_pair))
-        return {std::move(proof), false, false};
+        return {std::move(proof), {}, false};
   }
   if(!pool.empty())
   {
@@ -1247,10 +1247,82 @@ rank_search_resultt search_for_certificate(
         options.iterative_rank_deadline))
     {
       proof->strategy = "family-selection";
-      return {std::move(proof), false, false};
+      return {std::move(proof), {}, false};
     }
   }
-  return {{}, unranked, false};
+  return {{}, std::move(unranked), false};
+}
+
+/// Both failed closure checks admit a missing shortcut. Search all such
+/// triples over exact steps, since an arbitrary single witness may be
+/// reachable and widened clauses may introduce artificial compositions.
+exprt missing_shortcuts(
+  const single_loop_modelt &model,
+  const loop_relation_spacet &space)
+{
+  exprt::operandst steps;
+  for(const auto &path : model.paths)
+    steps.push_back(space.exact_step(path));
+  const auto exact = disjunction(steps);
+  return and_exprt(
+    exact,
+    space.on_middle_and_last(exact),
+    not_exprt(space.on_first_and_last(exact)));
+}
+
+/// A useful predicate excludes some blocked state, holds on every arrival,
+/// and is preserved by every exact back edge under the facts proved so far.
+bool refine_blocker(
+  single_loop_modelt &model,
+  const affluence_obligationst &solver,
+  const exprt &blocker,
+  rank_deadlinet deadline,
+  exprt &invariant,
+  bool composition = false)
+{
+  const loop_relation_spacet space(model.variables);
+  const auto expired = [&]
+  { return std::chrono::steady_clock::now() >= deadline; };
+  affluence_obligationst::modelt witness;
+  if(solver.unsatisfiable(blocker, &witness))
+    return false;
+  const auto excludes_blocked_state = [&](const exprt &candidate)
+  {
+    // Each composed step starts at a loop head, so a proved invariant
+    // can exclude either the first or the intermediate state.
+    auto required = composition
+                      ? conjunction(candidate, space.post_value(candidate))
+                      : candidate;
+    return !solver.unsatisfiable(and_exprt(blocker, not_exprt(required)));
+  };
+  const auto try_fact = [&](const exprt &candidate)
+  {
+    if(
+      expired() || !excludes_blocked_state(candidate) ||
+      !apply_ranking_invariant(model, candidate, solver))
+      return false;
+    invariant = conjunction(invariant, candidate);
+    return true;
+  };
+  // Different state variables often have the same model value.
+  std::set<exprt> bounds;
+  for(const auto &value : witness)
+    bounds.insert(value.second);
+  const auto visit = [&](const exprt &term)
+  {
+    const auto zero = from_integer(0, term.type());
+    if(
+      try_fact(equal_exprt(term, zero)) || try_fact(notequal_exprt(term, zero)))
+      return true;
+    for(const auto &bound : bounds)
+      if(bound.type() == term.type())
+        for(const auto &order : {ID_lt, ID_le, ID_gt, ID_ge})
+          if(try_fact(binary_relation_exprt(term, order, bound)))
+            return true;
+    return false;
+  };
+  return enumerate_rank_terms(
+    model, space, solver, deadline, visit, [] { return false; });
 }
 } // namespace
 
@@ -1277,6 +1349,9 @@ affluence_certificatet prove_by_affluence(
   };
 
   bool tried_guard_facts = false;
+  // A failed rank or composition can also be repaired by a better rank.
+  // Reserve most of the remaining budget for that alternative.
+  std::optional<rank_deadlinet> refinement_deadline;
   while(true)
   {
     auto [blocker, reason] = arithmetic_blocker(model, solver);
@@ -1292,11 +1367,38 @@ affluence_certificatet prove_by_affluence(
 
       if(!result.modeled_self_loop)
       {
-        reason = result.unranked_path
+        reason = result.unranked
                    ? "no rank found for a feasible path"
                    : (solver.transitive_only
                         ? "no transitive union for the candidate families"
                         : "no affluent ordering for the candidate families");
+        if(
+          deadline && options.path_rank_refinement &&
+          model.ranking_entry_states)
+        {
+          const auto now = std::chrono::steady_clock::now();
+          if(!refinement_deadline)
+            refinement_deadline = std::min(
+              now + std::chrono::seconds(1), now + (*deadline - now) / 8);
+          if(now < *refinement_deadline)
+          {
+            const auto target = result.unranked
+                                  ? *result.unranked
+                                  : missing_shortcuts(model, space);
+            if(
+              refine_blocker(
+                model,
+                solver,
+                target,
+                *refinement_deadline,
+                invariant,
+                !result.unranked))
+            {
+              ++solver.failure_refinements;
+              continue; // Recompute ranks, coverage and closure from scratch.
+            }
+          }
+        }
         if(deadline && !expired())
           if(auto proof = try_iterative_ranking(
                model,
@@ -1345,39 +1447,7 @@ affluence_certificatet prove_by_affluence(
     if(!deadline)
       throw affluence_inconclusivet(reason);
 
-    // Every strict rank rejects an identity step, and no rank can discharge
-    // an arithmetic failure. Grow predicates until we can exclude the
-    // blocking witness, then return to the ordinary certificate search.
-    affluence_obligationst::modelt witness;
-    if(solver.unsatisfiable(blocker, &witness))
-      continue;
-    const auto excludes_witness = [&](const exprt &candidate)
-    {
-      return !solver.unsatisfiable(and_exprt(blocker, not_exprt(candidate)));
-    };
-    const auto try_fact = [&](const exprt &candidate)
-    {
-      if(expired() || !excludes_witness(candidate) ||
-         !apply_ranking_invariant(model, candidate, solver))
-        return false;
-      invariant = conjunction(invariant, candidate);
-      return true;
-    };
-    const auto visit = [&](const exprt &term)
-    {
-      const auto zero = from_integer(0, term.type());
-      if(try_fact(equal_exprt(term, zero)) ||
-         try_fact(notequal_exprt(term, zero)))
-        return true;
-      for(const auto &value : witness)
-        if(value.second.type() == term.type())
-          for(const auto &order : {ID_lt, ID_le, ID_gt, ID_ge})
-            if(try_fact(binary_relation_exprt(term, order, value.second)))
-              return true;
-      return false;
-    };
-    if(enumerate_rank_terms(
-         model, space, solver, *deadline, visit, [] { return false; }))
+    if(refine_blocker(model, solver, blocker, *deadline, invariant))
       continue;
     if(expired())
       throw affluence_timeoutt(reason);

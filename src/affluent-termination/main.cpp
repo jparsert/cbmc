@@ -157,8 +157,7 @@ public:
       << "  --no-overflow-induction  disable two-step overflow induction\n"
       << "  --no-supporting-invariants  disable loop-head fact search\n"
       << "  --no-inner-exit-inequalities  disable verified inner exit bounds\n"
-      << "  --no-inner-entry-facts  disable verified facts for compositional "
-         "inner loops\n"
+      << "  --no-inner-entry-facts  disable inner-loop comparison synthesis\n"
       << "  --no-lexicographic   disable all lexicographic rank synthesis\n"
       << "  --no-path-generalization  disable unbounded scalar path widening\n"
       << "  --no-path-rank-refinement  disable derived ranks and path "
@@ -258,6 +257,7 @@ public:
         std::cout << "rank pairs tried: " << solver.rank_pairs_tried
                   << ", SAT calls: " << solver.sat_queries
                   << ", solver seconds: " << solver.solver_time.count()
+                  << ", failure refinements: " << solver.failure_refinements
                   << ", families checked: " << solver.families_checked
                   << ", derived rank queries: " << solver.derived_rank_queries
                   << ", split paths: " << solver.split_paths

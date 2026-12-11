@@ -29,6 +29,7 @@ public:
   const bool transitive_only;
   mutable std::size_t sat_queries = 0;
   mutable std::chrono::duration<double> solver_time{};
+  mutable std::size_t failure_refinements = 0;
   mutable std::size_t families_checked = 0;
   mutable std::size_t rank_pairs_tried = 0;
   mutable std::size_t derived_rank_queries = 0;

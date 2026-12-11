@@ -52,3 +52,30 @@ void reachable_self_loop(unsigned x)
     if(x == y)
       --x;
 }
+
+// Both cycles are infeasible because flag is nonzero on entry.
+void failed_rank(int flag, unsigned x)
+{
+  if(flag == 0)
+    return;
+  while(x > 0)
+  {
+    if(flag == 0)
+      x ^= 1u;
+    else
+      --x;
+  }
+}
+
+void failed_composition(int flag, unsigned x)
+{
+  if(flag == 0)
+    return;
+  while(x > 0)
+  {
+    if(flag == 0 && x == 2)
+      ++x;
+    else
+      --x;
+  }
+}

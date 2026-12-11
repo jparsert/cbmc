@@ -1,6 +1,7 @@
 #include "loop_facts.h"
 
 #include <util/arith_tools.h>
+#include <util/expr_iterator.h>
 #include <util/expr_util.h>
 #include <util/find_symbols.h>
 #include <util/namespace.h>
@@ -491,13 +492,80 @@ void apply_loop_facts(
   }
 }
 
+namespace
+{
+bool integer_variable(const symbol_exprt &variable)
+{
+  return variable.type().id() == ID_signedbv ||
+         variable.type().id() == ID_unsignedbv;
+}
+
+/// Propose the same integer comparisons at inner heads in both models.
+/// Limit program constants to keep large guards from dominating setup.
+void propose_inner_comparisons(
+  const single_loop_modelt &loop,
+  const exprt &arrival,
+  std::set<exprt> &proposals)
+{
+  const auto data_count =
+    loop.variables.size() - (loop.control_location ? 1 : 0);
+  if(data_count > 8)
+    return;
+
+  std::set<exprt> constants;
+  const auto collect = [&](const exprt &expr)
+  {
+    for(auto it = expr.depth_begin();
+        it != expr.depth_end() && constants.size() < 8;
+        ++it)
+      if(
+        it->is_constant() &&
+        (it->type().id() == ID_signedbv || it->type().id() == ID_unsignedbv))
+        constants.insert(*it);
+  };
+  collect(arrival);
+  for(const auto &path : loop.paths)
+  {
+    collect(path.guard);
+    for(std::size_t i = 0; i < data_count; ++i)
+    {
+      exprt value = loop.variables[i];
+      path.updates(value);
+      collect(value);
+    }
+  }
+
+  for(std::size_t i = 0; i < data_count; ++i)
+  {
+    const auto &x = loop.variables[i];
+    if(!integer_variable(x))
+      continue;
+    const auto compare = [&](const exprt &rhs)
+    {
+      if(x.type() == rhs.type())
+        for(const auto &op :
+            {ID_equal, ID_notequal, ID_lt, ID_le, ID_gt, ID_ge})
+          proposals.insert(binary_relation_exprt(x, op, rhs));
+    };
+    compare(from_integer(0, x.type()));
+    for(const auto &constant : constants)
+      compare(constant);
+    for(std::size_t j = i + 1; j < data_count; ++j)
+      compare(loop.variables[j]);
+  }
+}
+} // namespace
+
 void apply_cutpoint_facts(
   single_loop_modelt &loop,
   const std::vector<std::pair<unsigned, exprt>> &guards,
   unsigned entry,
-  const affluence_obligationst &solver)
+  const affluence_obligationst &solver,
+  bool inner_entries)
 {
   const auto &location = *loop.control_location;
+  loop.ranking_entry_states =
+    equal_exprt(location, from_integer(entry, location.type()));
   const loop_relation_spacet space(loop.variables);
   // The outer cutpoint is reached first, with arbitrary data satisfying
   // its own guard. Propose no additional facts at that location.
@@ -505,6 +573,8 @@ void apply_cutpoint_facts(
   for(const auto &guard : guards)
     if(!guard.second.is_true() && templates.size() < 8)
       templates.insert(guard.second);
+  if(inner_entries && guards.size() > 1)
+    propose_inner_comparisons(loop, true_exprt(), templates);
   if(templates.empty())
     return;
 
@@ -600,12 +670,6 @@ void propose_guard_conjuncts(
     proposals.insert(expr);
 }
 
-bool integer_variable(const symbol_exprt &variable)
-{
-  return variable.type().id() == ID_signedbv ||
-         variable.type().id() == ID_unsignedbv;
-}
-
 /// Propose bounds and relations at the loop head. The conjunction is first
 /// checked on all entry states, then weakened until every remaining fact is
 /// preserved by every modeled back edge. Candidates may support each other.
@@ -685,20 +749,20 @@ void apply_inner_entry_facts(
     propose_guard_conjuncts(solver.simplify(path.guard), variables, proposals);
   }
   propose_guard_conjuncts(enclosing_fact, variables, proposals);
-  for(std::size_t i = 0; i < loop.variables.size(); ++i)
-  {
-    const auto &x = loop.variables[i];
-    if(!integer_variable(x))
-      continue;
-    const auto zero = from_integer(0, x.type());
-    proposals.insert(greater_than_or_equal_exprt(x, zero));
-    proposals.insert(less_than_or_equal_exprt(x, zero));
-    for(std::size_t j = i + 1; j < loop.variables.size(); ++j)
-      if(x.type() == loop.variables[j].type())
-        proposals.insert(equal_exprt(x, loop.variables[j]));
-  }
-
   const auto entry = conjunction(enclosing_fact, disjunction(entries));
+  propose_inner_comparisons(loop, entry, proposals);
+
+  // Later refinement checks predicates over head variables. Rename prefix
+  // inputs apart before mapping the arrival values back to those variables.
+  replace_symbolt rename;
+  for(const auto &v : loop.variables)
+  {
+    rename.insert(
+      v, symbol_exprt(id2string(v.identifier()) + "#prefix", v.type()));
+    rename.insert(to_symbol_expr(space.post_value(v)), v);
+  }
+  loop.ranking_entry_states = entry;
+  rename(*loop.ranking_entry_states);
   exprt::operandst facts;
   for(const auto &candidate : proposals)
     if(

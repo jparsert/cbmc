@@ -605,7 +605,8 @@ single_loop_modelt extract_cutpoint_model(
   const loop_regiont &region,
   const irep_idt &function,
   const namespacet &ns,
-  const affluence_obligationst &solver)
+  const affluence_obligationst &solver,
+  bool inner_entries)
 {
   std::set<unsigned> jump_targets;
   for(const auto &pc : body.instructions)
@@ -636,7 +637,8 @@ single_loop_modelt extract_cutpoint_model(
   }
   // Region entry is through the outer head. Its possible shifted prefix
   // contains only skips and guards that leave the entire region.
-  apply_cutpoint_facts(result, guards, cutpoints.begin()->first, solver);
+  apply_cutpoint_facts(
+    result, guards, cutpoints.begin()->first, solver, inner_entries);
   return result;
 }
 
@@ -764,7 +766,8 @@ std::vector<single_loop_modelt> extract_affluence_loops(
     if(!region.children.empty() && nested == nested_loop_strategyt::cutpoints)
     {
       results.push_back(
-        extract_cutpoint_model(body, region, function, ns, solver));
+        extract_cutpoint_model(
+          body, region, function, ns, solver, options.inner_entries));
       continue;
     }
     loop_path_observationst observations;

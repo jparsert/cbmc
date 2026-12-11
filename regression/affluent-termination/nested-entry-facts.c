@@ -42,3 +42,15 @@ void non_inductive(int x, int y)
     }
   }
 }
+
+// A weak bound y >= 0 admits a spurious fixed point at zero.
+void double_positive(int x)
+{
+  while(x >= 0 && x <= INT_MAX / 2)
+  {
+    int y = 1;
+    while(y < x)
+      y *= 2;
+    --x;
+  }
+}

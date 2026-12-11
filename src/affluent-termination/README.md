@@ -90,11 +90,11 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-relational-facts` | Skip the overflow fallback that checks relations between same-typed integer variables at the first loop head. Cutpoint invariants use a separate check. |
 | `--no-overflow-induction` | Skip the two-step proof of signed-overflow freedom. |
 | `--no-inner-exit-inequalities` | Disable verified inner exit inequalities in compositional mode. Existing zero-value summaries still apply. |
-| `--no-inner-entry-facts` | Analyze compositional inner loops from arbitrary head states. This also disables exit refinements based on verified inner-loop facts. |
+| `--no-inner-entry-facts` | Analyze compositional inner loops from arbitrary head states. This also disables dependent exit refinements and the extra integer comparisons at inner cutpoints. |
 | `--no-supporting-invariants` | Disable the general loop-head supporting-invariant search. Other fact providers can still establish invariants. |
 | `--no-lexicographic` | Disable lexicographic rank synthesis in both the fast search and iterative fallback, including pairs built from templates. |
 | `--no-path-generalization` | Skip the extra path families that permit any strict progress in the ranked variable. Bounded path widening still applies. |
-| `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for modeled self-loops. |
+| `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for arithmetic, modeled self-loops, failed path rankings and failed composition checks. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
 | `--no-family-selection` | Disable the SAT-guided fallback that selects and orders existing ranked clauses after the fast search. |
 | `--no-symbolic-shortcuts` | Disable symbolic two-path repair in both proof modes. Affluence can still try singleton repairs. |
@@ -149,6 +149,24 @@ single clause. Both proof modes use this grammar and family enumeration.
 This is exhaustive within the stated grammar and family shapes at each
 completed depth. The fast search tries lexicographic pairs, and the iterative
 fallback can build wider tuples from the terms it enumerates.
+
+When a path lacks a rank, the checker uses its exact transition as a
+refinement target. If all paths have ranks but the family search fails,
+it looks for two exact steps whose endpoints lack a direct step. A
+predicate may exclude the first or middle state. A missing shortcut
+alone says nothing about reachability. Each predicate must hold at entry
+and survive every exact back edge. After strengthening, both modes repeat
+the complete proof search. The `failure refinements` statistic counts
+these successful refinements.
+
+This extra search requires an entry model and iterative ranking. It gets
+one eighth of the remaining budget, capped at one second per obligation,
+including retries. The ordinary iterative search then has the remaining
+time. The same grammar can build finite-width sums and differences for
+ranks and predicates. A strict comparison between successive values is
+a rank check. An invariant instead compares a term with zero or a value
+from a counterexample and requires initiation and preservation. This
+grammar does not automatically widen arithmetic for mathematical sums.
 
 The deadline is shared across the function's loop proofs and is checked
 between candidates. An in-flight SAT query can finish past it. For a hard
@@ -352,7 +370,9 @@ can use either affluence or `--require-transitivity`.
 Both strategies start at the outer loop with arbitrary input values. In
 compositional mode, the analyzer collects all modeled arrivals to each
 inner loop during one enclosing iteration. It derives candidates from
-enclosing guards, integer sign bounds, and equalities. SAT checks that
+enclosing guards and comparisons between same-typed integers, including
+strict bounds and disequalities. It compares variables with zero and up
+to eight integer constants from arrivals, guards and updates. SAT checks that
 every arrival establishes each candidate and that their verified
 conjunction is preserved by every inner back edge. Entry checking uses
 the original conservative summaries for neighboring loops.
@@ -361,7 +381,8 @@ The refinement is limited to eight inner state variables and 16 paths
 per observed arrival or exit location.
 
 The cutpoint strategy
-proposes guards from other locations as invariants and removes each
+proposes guards from other locations and the same integer comparisons
+at inner cutpoints. It removes each
 candidate that fails an inductiveness check. This can preserve an enclosing
 guard inside an inner loop, for example when it protects an update from
 signed overflow. The path budget is 16 paths per obligation, shared by all

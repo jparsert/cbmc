@@ -378,3 +378,22 @@ nested_case(exit-inequality-disabled nested-exit-inequality run compositional
   5 "UNKNOWN" --no-inner-exit-inequalities)
 
 affluence_case(path-limit 5 "loop path limit reached" --function run)
+
+foreach(mode IN ITEMS affluence transitive)
+  set(flags)
+  if(mode STREQUAL "transitive")
+    set(flags --require-transitivity)
+  endif()
+  nested_case(positive-doubling-${mode} nested-entry-facts double_positive
+    compositional 0 "inner loop entry facts" --show-proof ${flags})
+  foreach(entry IN ITEMS failed_rank failed_composition)
+    nested_case(refine-${mode}-${entry} rank-refinement ${entry}
+      compositional 0 "failure refinements: [1-9]"
+      --iterative-ranking-seconds 10 --stats ${flags})
+  endforeach()
+endforeach()
+nested_case(positive-doubling-disabled nested-entry-facts double_positive
+  compositional 5 "possible signed overflow" --no-inner-entry-facts)
+nested_case(positive-doubling-disabled-wrap nested-entry-facts double_positive
+  compositional 5 "modeled self-loop" --no-inner-entry-facts
+  --signed-overflow wrap)

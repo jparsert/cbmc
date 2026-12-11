@@ -26,7 +26,8 @@ void apply_cutpoint_facts(
   single_loop_modelt &,
   const std::vector<std::pair<unsigned, exprt>> &guards,
   unsigned entry,
-  const affluence_obligationst &);
+  const affluence_obligationst &,
+  bool inner_entries);
 
 /// Check initiation on all modeled arrivals and inductiveness over back edges.
 void apply_inner_entry_facts(
