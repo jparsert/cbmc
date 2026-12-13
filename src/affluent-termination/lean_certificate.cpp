@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 
 namespace
@@ -112,6 +113,12 @@ std::string render(const exprt &e, const namest &names)
            (strict ? "lt " : "le ") + operands.at(swapped ? 1 : 0) + " " +
            operands.at(swapped ? 0 : 1) + ")";
   }
+  // Inferred loop-head facts may retain signed subtraction overflow tests.
+  if(
+    id == ID_overflow_minus && operands.size() == 2 &&
+    e.operands()[0].type().id() == ID_signedbv &&
+    e.operands()[0].type() == e.operands()[1].type())
+    return "(BitVec.ssubOverflow " + operands[0] + " " + operands[1] + ")";
   // CBMC can also use arithmetic IDs for non-bit-vector expressions.
   if(!is_word(e.type()))
     unsupported("unsupported expression " + id2string(id));
@@ -237,6 +244,30 @@ void emit_rank_proof(
   out << "]\n  bv_decide\n";
 }
 
+// A negative literal may appear as either unary negation or its unsigned
+// bit pattern. Normalize both in the proof, leaving the exported model intact.
+void collect_neg_two_widths(const exprt &e, std::set<std::size_t> &widths)
+{
+  if(e.id() == ID_mult && is_word(e.type()))
+  {
+    const auto w = to_bitvector_type(e.type()).get_width();
+    for(const auto &operand : e.operands())
+    {
+      if(operand.type() != e.type() || w < 3)
+        continue;
+      const bool negated = operand.id() == ID_unary_minus;
+      const exprt &literal = negated ? operand.operands().at(0) : operand;
+      mp_integer value;
+      if(
+        literal.is_constant() && !to_integer(to_constant_expr(literal), value) &&
+        (negated ? value == 2 : value == -2 || value == power(2, w) - 2))
+        widths.insert(w);
+    }
+  }
+  for(const auto &operand : e.operands())
+    collect_neg_two_widths(operand, widths);
+}
+
 void emit_loop(
   std::ostream &out,
   const single_loop_modelt &loop,
@@ -273,10 +304,15 @@ void emit_loop(
   out << "\ndef step (x y : State) : Prop :=\n  "
       << render(disjunction(steps), names) << " = true\n";
 
+  std::set<std::size_t> neg_two_widths;
+  for(const auto &step : steps)
+    collect_neg_two_widths(step, neg_two_widths);
+
   const auto count = proof.relations.size();
   for(std::size_t i = 0; i < count; ++i)
   {
     const auto &relation = proof.relations[i];
+    collect_neg_two_widths(relation.clause, neg_two_widths);
     out << "\ndef clause" << i << " (x y : State) : Prop :=\n  "
         << render(relation.clause, names) << " = true\n";
     emit_rank_proof(out, relation.progress, space, names, i);
@@ -298,6 +334,17 @@ void emit_loop(
       << "  unfold step at h\n";
   for(std::size_t i = 0; i < count; ++i)
     out << "  unfold clause" << i << "\n";
+  // Avoid bit-blasting a multiplication by a dense constant.
+  if(!neg_two_widths.empty())
+  {
+    for(const auto w : neg_two_widths)
+      out << "  have negTwo" << w << " : " << integer2string(power(2, w) - 2)
+          << "#" << w << " = -(2#" << w << ") := by decide\n";
+    out << "  simp only [";
+    for(const auto w : neg_two_widths)
+      out << "negTwo" << w << ", ";
+    out << "BitVec.neg_mul, BitVec.mul_neg, BitVec.two_mul, BitVec.mul_two] at *\n";
+  }
   out << "  bv_decide\n";
 
   out << "\ntheorem components : Affluence.DisjunctivelyWellFounded family := "
