@@ -79,3 +79,25 @@ void failed_composition(int flag, unsigned x)
       --x;
   }
 }
+
+// x decreases on one path. The other needs a bit mask from depth one.
+// At depth zero the selector must reject the incomplete cover.
+void mixed_rank(unsigned char x, unsigned char y)
+{
+  while(x || (y & 4u))
+    if(!x)
+      y ^= 12u;
+    else
+      --x;
+}
+
+// A mask ranks the first path, and x ranks the second. After grammar
+// expansion the shortcut 16 -> 0 covers the composition 16 -> 12 -> 0.
+void iterative_repair(unsigned char x)
+{
+  while(x == 4 || x == 12 || x == 16 || x == 20)
+    if(x & 4u)
+      x = (20u - x) & 16u;
+    else
+      x -= 4u;
+}

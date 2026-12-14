@@ -304,6 +304,34 @@ add_test(NAME affluent-termination-rank-refinement-disabled
     -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
 set_tests_properties(affluent-termination-rank-refinement-disabled
   PROPERTIES LABELS affluent-termination TIMEOUT 30)
+foreach(mode IN ITEMS enabled disabled)
+  set(options --function mixed_rank --no-lexicographic --no-path-rank-refinement --stats)
+  set(queries "[1-9]")
+  if(mode STREQUAL "disabled")
+    list(APPEND options --no-family-selection)
+    set(queries "0")
+  endif()
+  add_test(NAME affluent-termination-iterative-selection-${mode}
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/rank-refinement.c"
+      "-DOPTIONS=${options}" -DUSE_DEFAULT_ITERATIVE_RANKING=ON
+      "-DEXPECTED_STATUS=0"
+      "-DEXPECTED_OUTPUT=iterative rank depth reached: 1, .*family selection queries: ${queries}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-iterative-selection-${mode}
+    PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endforeach()
+
+add_test(NAME affluent-termination-iterative-repair
+  COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/rank-refinement.c"
+    "-DOPTIONS=--function;iterative_repair;--no-lexicographic;--no-path-rank-refinement;--no-family-selection;--stats"
+    -DUSE_DEFAULT_ITERATIVE_RANKING=ON
+    "-DEXPECTED_STATUS=0" "-DEXPECTED_OUTPUT=certificate strategy 1: concrete-shortcut.*iterative rank depth reached: 1"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+set_tests_properties(affluent-termination-iterative-repair
+  PROPERTIES LABELS affluent-termination TIMEOUT 30)
+
 add_test(NAME affluent-termination-iterative-ranking
   COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
     "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/rank-refinement.c"

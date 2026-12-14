@@ -116,7 +116,7 @@ std::vector<ranked_patht> rank_split(
   return {};
 }
 
-std::optional<std::vector<ranked_patht>> rank_paths(
+std::vector<ranked_patht> rank_paths(
   const single_loop_modelt &loop,
   const loop_relation_spacet &space,
   const affluence_obligationst &solver,
@@ -172,7 +172,7 @@ std::optional<std::vector<ranked_patht>> rank_paths(
         if(parts.empty())
         {
           unranked = exact;
-          return {};
+          return result; // Keep verified ranks for the next round.
         }
         for(auto &part : parts)
           result.push_back(std::move(part));
@@ -585,6 +585,8 @@ static std::pair<exprt, std::string> arithmetic_blocker(
   return failure;
 }
 
+constexpr std::size_t max_selection_candidates = 64;
+
 /// Refine choices of ranked clauses and their order using concrete witnesses.
 std::optional<affluence_certificatet> select_affluent_family(
   const std::vector<ranked_loop_relationt> &pool,
@@ -595,9 +597,8 @@ std::optional<affluence_certificatet> select_affluent_family(
   composition_cachet &cache,
   const std::optional<std::chrono::steady_clock::time_point> &deadline)
 {
-  constexpr std::size_t max_candidates = 64;
   constexpr std::size_t max_proposals = 32;
-  if(pool.size() < 2 || pool.size() > max_candidates)
+  if(pool.size() < 2 || pool.size() > max_selection_candidates)
     return {};
 
   const unsignedbv_typet position_type(6);
@@ -724,39 +725,229 @@ std::optional<affluence_certificatet> select_affluent_family(
   return {};
 }
 
+/// One search per fixed loop model. An invariant restart invalidates both
+/// the path inclusions and the composition results, so rebuild them together.
+struct ranking_searcht
+{
+  using familyt = std::vector<ranked_loop_relationt>;
+  using failed_familyt = std::pair<familyt, std::vector<modelt>>;
+  const single_loop_modelt &loop;
+  const affluence_obligationst &solver;
+  const loop_relation_spacet &space;
+  bool check_transitivity;
+  const affluence_search_optionst &options;
+  composition_cachet cache;
+  std::map<exprt, familyt> candidates;
+  std::set<std::pair<exprt, exprt>> seen;
+  familyt pool;
+  std::size_t last_pool_size = 0;
+  std::vector<failed_familyt> failures;
+  std::set<std::vector<exprt>> tried;
+
+  ranking_searcht(
+    const single_loop_modelt &loop,
+    const affluence_obligationst &solver,
+    const loop_relation_spacet &space,
+    bool check_transitivity,
+    const affluence_search_optionst &options)
+    : loop(loop),
+      solver(solver),
+      space(space),
+      check_transitivity(check_transitivity),
+      options(options)
+  {
+  }
+
+  void remember(const ranked_loop_relationt &candidate)
+  {
+    if(
+      !options.family_selection || solver.transitive_only ||
+      pool.size() >= max_selection_candidates)
+      return;
+    if(
+      std::none_of(
+        pool.begin(),
+        pool.end(),
+        [&](const auto &entry) { return entry.clause == candidate.clause; }))
+      pool.push_back(candidate);
+  }
+
+  // Key by the exact relation: a rank verified on a split path must never
+  // be promoted to a rank for its unsplit parent. Selection checks coverage
+  // independently and can use either kind of clause.
+  void add(const exprt &exact, const ranked_loop_relationt &candidate)
+  {
+    auto &list = candidates[exact];
+    if(list.empty())
+    {
+      list.push_back({exact, candidate.progress});
+      seen.emplace(exact, exact);
+      remember(list.front());
+    }
+    if(!seen.emplace(exact, candidate.clause).second)
+      return;
+    list.push_back(candidate);
+    cache.record_superset(exact, candidate.clause);
+    remember(candidate);
+  }
+
+  std::optional<affluence_certificatet>
+  check(const familyt &family, bool save = true)
+  {
+    // Closure depends only on the relations. A different verified rank
+    // for the same clause does not change any composition.
+    std::vector<exprt> clauses;
+    for(const auto &entry : family)
+      clauses.push_back(entry.clause);
+    if(!tried.insert(std::move(clauses)).second)
+      return {};
+    const bool collect =
+      save && options.shortcut_repair && failures.size() < 8 &&
+      (!solver.transitive_only || options.symbolic_shortcuts);
+    std::vector<modelt> witnesses;
+    auto proof = check_family(
+      family,
+      space,
+      solver,
+      check_transitivity,
+      &cache,
+      collect ? &witnesses : nullptr);
+    if(!witnesses.empty())
+      failures.emplace_back(family, std::move(witnesses));
+    return proof;
+  }
+
+  std::optional<affluence_certificatet>
+  select(const exprt &steps, std::optional<rank_deadlinet> deadline)
+  {
+    if(pool.size() == last_pool_size)
+      return {};
+    last_pool_size = pool.size();
+    std::optional<affluence_certificatet> proof;
+    if(!solver.try_speculative(
+         deadline,
+         [&]
+         {
+           proof = select_affluent_family(
+             pool, steps, space, solver, check_transitivity, cache, deadline);
+         }))
+      return {};
+    if(proof)
+      proof->strategy = "family-selection";
+    return proof;
+  }
+
+  std::optional<affluence_certificatet>
+  repair(std::optional<rank_deadlinet> deadline);
+};
+
+std::optional<affluence_certificatet>
+ranking_searcht::repair(std::optional<rank_deadlinet> deadline)
+{
+  std::vector<failed_familyt> failed_families;
+  failed_families.swap(failures);
+  std::size_t remaining = 4;
+  if(!solver.transitive_only)
+    for(const auto &failed : failed_families)
+    {
+      if(remaining == 0)
+        break;
+      std::optional<affluence_certificatet> proof;
+      const auto repair = [&]
+      {
+        proof = repair_family(
+          failed.first,
+          failed.second,
+          space,
+          solver,
+          check_transitivity,
+          cache,
+          remaining);
+      };
+      if(solver.try_speculative(deadline, repair) && proof)
+      {
+        proof->strategy = "concrete-shortcut";
+        return proof;
+      }
+    }
+  // Keep the concrete repair baseline intact. Try symbolic repairs only
+  // after it fails, rechecking the enlarged family in the active proof mode.
+  std::size_t symbolic_budget = 8;
+  if(options.symbolic_shortcuts)
+    for(const auto &failed : failed_families)
+    {
+      std::set<exprt> tried;
+      for(const auto &witness : failed.second)
+      {
+        if(
+          symbolic_budget == 0 ||
+          (deadline && std::chrono::steady_clock::now() >= *deadline))
+          return {};
+        std::vector<ranked_loop_relationt> shortcuts;
+        const auto synthesize = [&]
+        {
+          shortcuts = symbolic_shortcuts(
+            loop, space, solver, failed.first, witness, symbolic_budget);
+        };
+        if(!solver.try_speculative(deadline, synthesize))
+          continue;
+
+        for(const auto &shortcut : shortcuts)
+        {
+          if(symbolic_budget == 0)
+            return {};
+          if(!tried.insert(shortcut.clause).second)
+            continue;
+          --symbolic_budget;
+          ++solver.symbolic_shortcut_attempts;
+          auto candidate = failed.first;
+          candidate.push_back(shortcut);
+          std::optional<affluence_certificatet> proof;
+          const auto check_shortcut = [&]
+          {
+            proof = check_family(
+              candidate, space, solver, check_transitivity, &cache);
+          };
+          if(!solver.try_speculative(deadline, check_shortcut))
+            continue;
+          if(proof)
+          {
+            ++solver.symbolic_shortcut_successes;
+            proof->strategy = "symbolic-shortcut";
+            return proof;
+          }
+        }
+      }
+    }
+  return {};
+}
+
 static std::optional<affluence_certificatet> try_path_ranks(
-  const single_loop_modelt &loop,
-  const affluence_obligationst &solver,
-  const loop_relation_spacet &space,
-  bool check_transitivity,
-  affluence_search_optionst options,
+  ranking_searcht &search,
   const path_ranking_synthesist *extended,
   std::optional<exprt> &unranked,
-  std::vector<ranked_loop_relationt> &pool,
   const std::function<std::optional<affluence_certificatet>()> &try_global_pair)
 {
-  const auto ranked = rank_paths(
+  const auto &loop = search.loop;
+  const auto &solver = search.solver;
+  const auto &space = search.space;
+  const auto &options = search.options;
+  const bool check_transitivity = search.check_transitivity;
+  const auto paths = rank_paths(
     loop, space, solver, options.path_generalization, extended, unranked);
-  if(!ranked)
+  for(const auto &path : paths)
+  {
+    search.add(path.exact, {path.widened, path.progress});
+    search.add(path.exact, {path.generalized, path.progress});
+    if(options.path_generalization && path.generalized != path.exact)
+      search.cache.record_superset(path.widened, path.generalized);
+  }
+  if(unranked)
     return {};
-  const auto &paths = *ranked;
   if(auto proof = common_rank_proof(paths, space, solver, check_transitivity))
     return *proof;
 
   std::vector<ranked_loop_relationt> family;
-  const auto remember = [&](const std::vector<ranked_loop_relationt> &clauses)
-  {
-    if(!options.family_selection || solver.transitive_only)
-      return;
-    for(const auto &candidate : clauses)
-      if(
-        std::none_of(
-          pool.begin(),
-          pool.end(),
-          [&](const auto &existing)
-          { return existing.clause == candidate.clause; }))
-        pool.push_back(candidate);
-  };
   if(loop.control_location)
   {
     const auto grouped = cutpoint_rank_family(
@@ -769,55 +960,26 @@ static std::optional<affluence_certificatet> try_path_ranks(
     if(!solver.unsatisfiable(
          and_exprt(disjunction(steps), not_exprt(disjunction(clauses)))))
       throw affluence_inconclusivet("cutpoint family failed coverage");
-    if(auto proof = check_family(grouped, space, solver, check_transitivity))
+    if(auto proof = search.check(grouped))
       return *proof;
-    remember(grouped);
+    for(const auto &candidate : grouped)
+      search.remember(candidate);
   }
   for(const auto &path : paths)
     family.push_back({path.exact, path.progress});
 
-  composition_cachet cache;
-  for(const auto &path : paths)
-  {
-    cache.record_superset(path.exact, path.widened);
-    cache.record_superset(path.exact, path.generalized);
-    if(options.path_generalization && path.generalized != path.exact)
-      cache.record_superset(path.widened, path.generalized);
-  }
-  using failed_familyt =
-    std::pair<std::vector<ranked_loop_relationt>, std::vector<modelt>>;
-  std::vector<failed_familyt> failed_families;
-  const bool collect_witnesses =
-    options.shortcut_repair &&
-    (!solver.transitive_only || options.symbolic_shortcuts);
-  const auto check = [&]()
-  {
-    remember(family);
-    std::vector<modelt> witnesses;
-    auto proof = check_family(
-      family,
-      space,
-      solver,
-      check_transitivity,
-      &cache,
-      collect_witnesses ? &witnesses : nullptr);
-    if(!witnesses.empty())
-      failed_families.emplace_back(family, std::move(witnesses));
-    return proof;
-  };
-
-  if(auto proof = check())
+  if(auto proof = search.check(family))
     return *proof;
   for(std::size_t i = 0; i < paths.size(); ++i)
   {
     family[i].clause = paths[i].widened;
-    if(auto proof = check())
+    if(auto proof = search.check(family))
       return *proof;
     family[i].clause = paths[i].exact;
   }
   for(std::size_t i = 0; i < paths.size(); ++i)
     family[i].clause = paths[i].widened;
-  if(auto proof = check())
+  if(auto proof = search.check(family))
     return *proof;
 
   // Generalize each path to its rank plus scalar non-increase facts.
@@ -837,8 +999,9 @@ static std::optional<affluence_certificatet> try_path_ranks(
         facts.push_back(fact);
     }
     family[i].clause = conjunction(facts);
+    search.add(paths[i].exact, family[i]);
   }
-  if(auto proof = check())
+  if(auto proof = search.check(family))
     return *proof;
   if(options.path_generalization)
   {
@@ -850,94 +1013,20 @@ static std::optional<affluence_certificatet> try_path_ranks(
       if(paths[i].generalized == paths[i].exact)
         continue;
       family[i].clause = paths[i].generalized;
-      if(auto proof = check())
+      if(auto proof = search.check(family))
         return *proof;
       family[i].clause = paths[i].exact;
     }
     for(std::size_t i = 0; i < paths.size(); ++i)
       family[i].clause = paths[i].generalized;
-    if(auto proof = check())
+    if(auto proof = search.check(family))
       return proof;
   }
   // Give a whole-loop rank a chance before attempting shortcut repairs.
   if(auto proof = try_global_pair())
     return proof;
 
-  std::size_t remaining = 4;
-  if(!solver.transitive_only)
-    for(const auto &failed : failed_families)
-    {
-      if(remaining == 0)
-        break;
-      std::optional<affluence_certificatet> proof;
-      const auto repair = [&]
-      {
-        proof = repair_family(
-          failed.first,
-          failed.second,
-          space,
-          solver,
-          check_transitivity,
-          cache,
-          remaining);
-      };
-      if(solver.try_speculative(options.iterative_rank_deadline, repair) && proof)
-      {
-        proof->strategy = "concrete-shortcut";
-        return proof;
-      }
-    }
-  // Keep the concrete repair baseline intact. Try symbolic repairs only
-  // after it fails, rechecking the enlarged family in the active proof mode.
-  std::size_t symbolic_budget = 8;
-  if(options.symbolic_shortcuts)
-    for(const auto &failed : failed_families)
-    {
-      std::set<exprt> tried;
-      for(const auto &witness : failed.second)
-      {
-        if(
-          symbolic_budget == 0 || (options.iterative_rank_deadline &&
-                                   std::chrono::steady_clock::now() >=
-                                     *options.iterative_rank_deadline))
-          return {};
-        std::vector<ranked_loop_relationt> shortcuts;
-        const auto synthesize = [&]
-        {
-          shortcuts = symbolic_shortcuts(
-            loop, space, solver, failed.first, witness, symbolic_budget);
-        };
-        if(!solver.try_speculative(options.iterative_rank_deadline, synthesize))
-          continue;
-
-        for(const auto &shortcut : shortcuts)
-        {
-          if(symbolic_budget == 0)
-            return {};
-          if(!tried.insert(shortcut.clause).second)
-            continue;
-          --symbolic_budget;
-          ++solver.symbolic_shortcut_attempts;
-          auto candidate = failed.first;
-          candidate.push_back(shortcut);
-          std::optional<affluence_certificatet> proof;
-          const auto check_shortcut = [&]
-          {
-            proof =
-              check_family(candidate, space, solver, check_transitivity, &cache);
-          };
-          if(!solver.try_speculative(options.iterative_rank_deadline, check_shortcut))
-            continue;
-          if(proof)
-          {
-            ++solver.symbolic_shortcut_successes;
-            proof->strategy = "symbolic-shortcut";
-            return proof;
-          }
-        }
-      }
-    }
-  return {};
+  return search.repair(options.iterative_rank_deadline);
 }
 
 // Cover the entire loop with one relation that decreases a finite tuple.
@@ -1030,16 +1119,16 @@ struct rank_search_resultt
   bool modeled_self_loop;
 };
 
-std::optional<affluence_certificatet> try_iterative_ranking(
-  const single_loop_modelt &loop,
-  const affluence_obligationst &solver,
-  bool check_transitivity,
-  rank_deadlinet deadline,
-  bool lexicographic)
+std::optional<affluence_certificatet>
+deepen_ranking(ranking_searcht &search, rank_deadlinet deadline)
 {
+  const auto &loop = search.loop;
+  const auto &solver = search.solver;
+  const auto &space = search.space;
+  const bool check_transitivity = search.check_transitivity;
+  const bool lexicographic = search.options.lexicographic;
   const auto expired = [&]
   { return std::chrono::steady_clock::now() >= deadline; };
-  const loop_relation_spacet space(loop.variables);
   std::vector<const iteration_patht *> paths;
   exprt::operandst exact;
   for(const auto &path : loop.paths)
@@ -1059,7 +1148,9 @@ std::optional<affluence_certificatet> try_iterative_ranking(
   exprt::operandst lexicographic_progress;
   bool tuple_complete = false;
   std::optional<affluence_certificatet> proof;
-  std::vector<std::vector<ranked_loop_relationt>> candidates(paths.size());
+  std::vector<const ranking_searcht::familyt *> candidates;
+  for(const auto &step : exact)
+    candidates.push_back(&search.candidates[step]);
   const auto visit = [&](const exprt &term)
   {
     for(const auto &order : {ID_lt, ID_gt})
@@ -1081,8 +1172,8 @@ std::optional<affluence_certificatet> try_iterative_ranking(
         // A component must never move backwards on transitions left tied
         // by previous components, and must resolve some of those ties.
         if(
-          solver.unsatisfiable(and_exprt(
-            remaining_steps, not_exprt(or_exprt(progress, equal)))) &&
+          solver.unsatisfiable(
+            and_exprt(remaining_steps, not_exprt(or_exprt(progress, equal)))) &&
           !solver.unsatisfiable(and_exprt(remaining_steps, progress)))
         {
           lexicographic_progress.push_back(and_exprt(equal_prefix, progress));
@@ -1092,8 +1183,8 @@ std::optional<affluence_certificatet> try_iterative_ranking(
           if(tuple_complete)
           {
             const auto rank = disjunction(lexicographic_progress);
-            proof = check_family(
-              {{rank, rank}}, space, solver, check_transitivity);
+            proof =
+              check_family({{rank, rank}}, space, solver, check_transitivity);
             if(proof)
               return true;
           }
@@ -1104,68 +1195,80 @@ std::optional<affluence_certificatet> try_iterative_ranking(
         {
           const auto ranked =
             ranked_clause(loop, *paths[i], space, exact[i], progress);
-          candidates[i].push_back({ranked.widened, progress});
+          search.add(exact[i], {ranked.widened, progress});
         }
     }
     return false;
   };
   std::vector<ranked_loop_relationt> family;
-  using choice_t = std::pair<std::size_t, bool>;
-  std::vector<choice_t> choices;
-  std::set<std::vector<choice_t>> tried;
-  composition_cachet cache;
+  bool revised = false;
+  bool revised_proof = false;
+  // Try repair and selection once per depth, before a large Cartesian
+  // product can consume the deadline. Reserve time for further ranks.
+  const auto revise = [&]
+  {
+    revised = true;
+    const auto now = std::chrono::steady_clock::now();
+    if(now >= deadline)
+      return;
+    // The SAT backend stops launching speculative queries one second
+    // before their deadline. Allow 250 ms to launch, plus that margin.
+    const auto limit =
+      std::min(deadline, now + std::chrono::milliseconds(1250));
+    proof = search.repair(limit);
+    if(!proof)
+      proof = search.select(steps, limit);
+    revised_proof = proof.has_value();
+  };
   const auto combine = [&](const auto &self, std::size_t i) -> bool
   {
     if(expired())
       return false;
     if(i == candidates.size())
     {
-      if(tried.insert(choices).second)
-        proof = check_family(family, space, solver, check_transitivity, &cache);
+      proof = search.check(family, !revised);
+      if(!proof && !revised && search.failures.size() >= 4)
+        revise();
       return proof.has_value();
     }
-    for(std::size_t j = 0; j < candidates[i].size() && !expired(); ++j)
-      for(bool widened : {false, true})
-      {
-        if(j != 0 && !widened)
-          continue;
-        const auto &candidate = candidates[i][j];
-        family.push_back(
-          widened ? candidate
-                  : ranked_loop_relationt{exact[i], candidate.progress});
-        // The exact clause is identical for every rank. Its rank is still
-        // checked when the candidate is admitted.
-        choices.emplace_back(widened ? j : 0, widened);
-        if(self(self, i + 1))
-          return true;
-        choices.pop_back();
-        family.pop_back();
-        if(expired())
-          return false;
-      }
+    const auto &list = *candidates[i];
+    for(std::size_t j = 0; j < list.size() && !expired(); ++j)
+    {
+      family.push_back(list[j]);
+      if(self(self, i + 1))
+        return true;
+      family.pop_back();
+    }
     return false;
   };
   const auto finish_layer = [&]
   {
-    return std::all_of(
-             candidates.begin(),
-             candidates.end(),
-             [](const auto &path) { return !path.empty(); }) &&
-           combine(combine, 0);
+    revised = false;
+    if(
+      std::all_of(
+        candidates.begin(),
+        candidates.end(),
+        [](const auto *path) { return !path->empty(); }) &&
+      combine(combine, 0))
+      return true;
+    if(!revised)
+      revise();
+    return proof.has_value();
   };
   enumerate_rank_terms(loop, space, solver, deadline, visit, finish_layer);
+  if(proof && !revised_proof)
+    proof->strategy = "iterative-ranking";
   return proof;
 }
 
-rank_search_resultt search_for_certificate(
-  const single_loop_modelt &loop,
-  const affluence_obligationst &solver,
-  bool check_transitivity,
-  affluence_search_optionst options)
+rank_search_resultt initial_round(ranking_searcht &search)
 {
-  const loop_relation_spacet space(loop.variables);
+  const auto &loop = search.loop;
+  const auto &space = search.space;
+  const auto &solver = search.solver;
+  const auto &options = search.options;
+  const bool check_transitivity = search.check_transitivity;
   std::optional<exprt> unranked;
-  std::vector<ranked_loop_relationt> pool;
   exprt::operandst paths;
   for(const auto &path : loop.paths)
     paths.push_back(space.exact_step(path));
@@ -1182,17 +1285,7 @@ rank_search_resultt search_for_certificate(
     return try_global_rank_pairs(
       loop, solver, space, steps, check_transitivity, options);
   };
-  if(
-    auto proof = try_path_ranks(
-      loop,
-      solver,
-      space,
-      check_transitivity,
-      options,
-      nullptr,
-      unranked,
-      pool,
-      try_global_pair))
+  if(auto proof = try_path_ranks(search, nullptr, unranked, try_global_pair))
     return {std::move(proof), {}, false};
   if(auto proof = try_global_pair())
     return {std::move(proof), {}, false};
@@ -1221,35 +1314,12 @@ rank_search_resultt search_for_certificate(
       }
     if(unranked)
       if(
-        auto proof = try_path_ranks(
-          loop,
-          solver,
-          space,
-          check_transitivity,
-          options,
-          &extended,
-          unranked,
-          pool,
-          try_global_pair))
+        auto proof =
+          try_path_ranks(search, &extended, unranked, try_global_pair))
         return {std::move(proof), {}, false};
   }
-  if(!pool.empty())
-  {
-    composition_cachet cache;
-    if(
-      auto proof = select_affluent_family(
-        pool,
-        steps,
-        space,
-        solver,
-        check_transitivity,
-        cache,
-        options.iterative_rank_deadline))
-    {
-      proof->strategy = "family-selection";
-      return {std::move(proof), {}, false};
-    }
-  }
+  if(auto proof = search.select(steps, options.iterative_rank_deadline))
+    return {std::move(proof), {}, false};
   return {{}, std::move(unranked), false};
 }
 
@@ -1360,8 +1430,8 @@ affluence_certificatet prove_by_affluence(
     {
       if(expired())
         throw affluence_timeoutt("before ranking search");
-      auto result =
-        search_for_certificate(model, solver, check_transitivity, options);
+      ranking_searcht search(model, solver, space, check_transitivity, options);
+      auto result = initial_round(search);
       if(result.proof)
         return complete(std::move(*result.proof));
 
@@ -1400,16 +1470,8 @@ affluence_certificatet prove_by_affluence(
           }
         }
         if(deadline && !expired())
-          if(auto proof = try_iterative_ranking(
-               model,
-               solver,
-               check_transitivity,
-               *deadline,
-               options.lexicographic))
-          {
-            proof->strategy = "iterative-ranking";
+          if(auto proof = deepen_ranking(search, *deadline))
             return complete(std::move(*proof));
-          }
         if(expired())
           throw affluence_timeoutt(reason);
         throw affluence_inconclusivet(reason);

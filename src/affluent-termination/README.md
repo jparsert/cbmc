@@ -61,7 +61,7 @@ and affluence.
 | `--export-lean-certificate FILE` | Write Lean definitions and proof obligations for the analyzed transition model and its ordered certificate. See the [Lean project instructions](../../../formal_lean/README.md#automatic-certificate-export). |
 | `--show-proof` | Print the accepted relations and their strict ranks, any accepted facts, and the cutpoint state when used. `#next` identifies a post-state variable. |
 | `--stats` | Print rank pairs tried, SAT calls, derived rank queries, path splits, composition queries, cache hits, shortcut attempts, and elapsed analysis time. |
-| `--iterative-ranking-seconds N` | After the fast search, explore increasingly deep ranking expressions until a proof, exhaustion, or the analysis deadline. The default budget is 30 seconds. Use 0 to disable iterative ranking, or 1 to 86400 to set the budget. |
+| `--iterative-ranking-seconds N` | After the initial round, explore increasingly deep ranking expressions until a proof, exhaustion, or the analysis deadline. The default budget is 30 seconds. Use 0 to run only the initial round, or 1 to 86400 to set the budget. |
 | `--version` | Print the CBMC build version. |
 | `--help`, `-h`, `-?` | Print command-line help. |
 
@@ -92,11 +92,11 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-inner-exit-inequalities` | Disable verified inner exit inequalities in compositional mode. Existing zero-value summaries still apply. |
 | `--no-inner-entry-facts` | Analyze compositional inner loops from arbitrary head states. This also disables dependent exit refinements and the extra integer comparisons at inner cutpoints. |
 | `--no-supporting-invariants` | Disable the general loop-head supporting-invariant search. Other fact providers can still establish invariants. |
-| `--no-lexicographic` | Disable lexicographic rank synthesis in both the fast search and iterative fallback, including pairs built from templates. |
+| `--no-lexicographic` | Disable lexicographic rank synthesis in all rounds, including pairs built from templates. |
 | `--no-path-generalization` | Skip the extra path families that permit any strict progress in the ranked variable. Bounded path widening still applies. |
 | `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for arithmetic, modeled self-loops, failed path rankings and failed composition checks. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
-| `--no-family-selection` | Disable the SAT-guided fallback that selects and orders existing ranked clauses after the fast search. |
+| `--no-family-selection` | Disable SAT-guided selection and ordering of ranked clauses in all rounds. |
 | `--no-symbolic-shortcuts` | Disable symbolic two-path repair in both proof modes. Affluence can still try singleton repairs. |
 | `--no-shortcut-repair` | Disable singleton and symbolic shortcut repair. |
 
@@ -128,7 +128,7 @@ UNKNOWN runs do not report certificate counts.
 | Find loop regions and paths | [loop_model.cpp](loop_model.cpp) extracts guarded updates between loop heads or cutpoints. [loop_facts.cpp](loop_facts.cpp) checks supporting invariants. |
 | Build relations from paths | [relations.cpp](relations.cpp) encodes guards and equalities between incoming and outgoing states. |
 | Find and check ranks | [relation_synthesis.cpp](relation_synthesis.cpp) enumerates sums, differences, and registered templates. [ranking_synthesis.cpp](ranking_synthesis.cpp) generates and checks program-derived and depth-indexed terms. |
-| Widen relations and assemble families | `loop_relation_spacet::widened_step` and `generalized_step` in [relations.cpp](relations.cpp) relax scalar updates. `try_path_ranks` and `try_iterative_ranking` in [affluence.cpp](affluence.cpp) assemble exact and widened clauses. |
+| Widen relations and assemble families | `loop_relation_spacet::widened_step` and `generalized_step` in [relations.cpp](relations.cpp) relax scalar updates. `try_path_ranks` and `deepen_ranking` in [affluence.cpp](affluence.cpp) assemble exact and widened clauses. |
 | Check composition | `check_family` in [affluence.cpp](affluence.cpp) runs the selected affluence or direct transitivity check. |
 
 ### Iterative deepening
@@ -137,7 +137,14 @@ UNKNOWN runs do not report certificate counts.
 ../build/bin/affluent-termination --iterative-ranking-seconds 300 --stats input.c
 ```
 
-The fast search runs first. The iterative fallback starts with integer
+The initial round tries fast path ranks, global pairs and program-derived
+expressions. For each fixed loop model, `ranking_searcht` keeps verified
+clauses by exact path, previously tested families and composition results.
+This lets a new rank for one path combine with a widening found earlier for
+another. Ranks of split paths stay local to those parts. A successful
+invariant refinement restarts the search with empty lists and caches.
+
+The next round starts with integer
 variables and typed constants zero and one at depth zero. Each new depth
 adds addition, subtraction, bitwise AND, and conditional expressions using
 the available source predicates. It keeps distinct simplified expressions,
@@ -147,8 +154,15 @@ keep the exact clause or widen it to strict progress with any necessary
 cutpoint constraints. A rank covering the whole loop can also serve as a
 single clause. Both proof modes use this grammar and family enumeration.
 This is exhaustive within the stated grammar and family shapes at each
-completed depth. The fast search tries lexicographic pairs, and the iterative
-fallback can build wider tuples from the terms it enumerates.
+completed depth. The initial round tries lexicographic pairs. Later rounds
+can build longer lexicographic ranks from the terms they enumerate.
+
+After four witnessed failures at a grammar depth, or at the end of that
+depth if fewer occur, the checker tries bounded shortcut repair and SAT
+selection once. It then resumes family enumeration. These attempts share
+a window of up to 250 ms for starting queries plus a one-second solver
+margin, subject to the overall deadline. A successful repair or selection
+keeps its own strategy label in `--stats`.
 
 When a path lacks a rank, the checker uses its exact transition as a
 refinement target. If all paths have ranks but the family search fails,
@@ -161,7 +175,7 @@ these successful refinements.
 
 This extra search requires an entry model and iterative ranking. It gets
 one eighth of the remaining budget, capped at one second per obligation,
-including retries. The ordinary iterative search then has the remaining
+including retries. The following grammar rounds have the remaining
 time. The same grammar can build finite-width sums and differences for
 ranks and predicates. A strict comparison between successive values is
 a rank check. An invariant instead compares a term with zero or a value
@@ -432,14 +446,14 @@ programs. The CLI regressions require UNKNOWN for all three.
 
 ### SAT-guided family selection
 
-After the fast search, the affluence mode can ask SAT to select and
+In any round, affluence mode can ask SAT to select and
 order clauses from the pool of exact, widened, and generalized ranked
 relations it already considered. An uncovered transition requires some
 selected clause to cover it. A missing shortcut requires dropping an
 offending clause, reordering that pair, or selecting a clause that
 covers the shortcut. Each proposed family still has to pass full
-coverage and ordered composition checks. The fallback handles up to
-64 candidates and 32 selector queries per search and shares the
-analysis deadline when iterative ranking is enabled. It does not
+coverage and ordered composition checks. The selector retains the
+first 64 distinct clauses and makes up to 32 proposals each time the pool
+grows between calls. This cap does not limit ordinary family enumeration. It does not
 generate new relations. Use `--no-family-selection` for an ablation and
 `--stats` to see the number of selector queries.
