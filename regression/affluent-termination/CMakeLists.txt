@@ -322,6 +322,24 @@ foreach(mode IN ITEMS enabled disabled)
     PROPERTIES LABELS affluent-termination TIMEOUT 30)
 endforeach()
 
+# The first grammar round has 32 slots. With generalization disabled,
+# seven initial families and the depth-one global rank bring the total to 40.
+set(budget_options --function run --require-transitivity --no-shortcut-repair
+  --no-ranking-templates --no-path-rank-refinement --stats --iterative-ranking-seconds 20)
+affluence_case(ranking-budget 0 "families checked: 40, .*iterative rank depth reached: 1"
+  ${budget_options} --no-path-generalization)
+
+# A single substitution in the generalized family also gives a scalar proof.
+add_test(NAME affluent-termination-ranking-budget-scalar
+  COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/ranking-budget.c"
+    "-DOPTIONS=${budget_options};--no-lexicographic"
+    "-DEXPECTED_STATUS=0"
+    "-DEXPECTED_OUTPUT=certificate strategy 1: iterative-ranking.*iterative rank depth reached: 0"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+set_tests_properties(affluent-termination-ranking-budget-scalar
+  PROPERTIES LABELS affluent-termination TIMEOUT 30)
+
 add_test(NAME affluent-termination-iterative-repair
   COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
     "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/rank-refinement.c"

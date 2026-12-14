@@ -153,9 +153,18 @@ per-path ranks before advancing to the next depth. For each path it can
 keep the exact clause or widen it to strict progress with any necessary
 cutpoint constraints. A rank covering the whole loop can also serve as a
 single clause. Both proof modes use this grammar and family enumeration.
-This is exhaustive within the stated grammar and family shapes at each
-completed depth. The initial round tries lexicographic pairs. Later rounds
-can build longer lexicographic ranks from the terms they enumerate.
+The initial round tries lexicographic pairs. Later rounds can build longer
+lexicographic ranks from the terms they enumerate.
+
+Both modes check up to 32 new path combinations at depth zero, 64 at
+depth one, 128 at depth two, and so on. The first batch tries changing
+one clause at a time in the generalized family when available. This gives
+early paths a chance to change before depth-first enumeration varies the
+last paths. Previously checked families are skipped without spending
+another slot. Unchecked combinations stay eligible as the lists grow.
+If the grammar runs out, further batches use the remaining time. The
+budget applies only to combinations. Global ranks, initial heuristics,
+repair and SAT selection have separate checks.
 
 After four witnessed failures at a grammar depth, or at the end of that
 depth if fewer occur, the checker tries bounded shortcut repair and SAT

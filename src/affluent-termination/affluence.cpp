@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <limits>
 #include <map>
 #include <set>
 
@@ -738,6 +739,7 @@ struct ranking_searcht
   const affluence_search_optionst &options;
   composition_cachet cache;
   std::map<exprt, familyt> candidates;
+  std::map<exprt, ranked_loop_relationt> generalized;
   std::set<std::pair<exprt, exprt>> seen;
   familyt pool;
   std::size_t last_pool_size = 0;
@@ -1018,7 +1020,10 @@ static std::optional<affluence_certificatet> try_path_ranks(
       family[i].clause = paths[i].exact;
     }
     for(std::size_t i = 0; i < paths.size(); ++i)
+    {
       family[i].clause = paths[i].generalized;
+      search.generalized.emplace(paths[i].exact, family[i]);
+    }
     if(auto proof = search.check(family))
       return proof;
   }
@@ -1220,42 +1225,89 @@ deepen_ranking(ranking_searcht &search, rank_deadlinet deadline)
       proof = search.select(steps, limit);
     revised_proof = proof.has_value();
   };
-  const auto combine = [&](const auto &self, std::size_t i) -> bool
+  // Keep the candidate lists and the set of checked families across
+  // depths. A larger product can insert new choices before an old one,
+  // so count only previously untested combinations against the budget.
+  constexpr std::size_t initial_budget = 32;
+  std::size_t budget = initial_budget;
+  std::size_t remaining = 0;
+  const auto stopped = [&] { return proof || remaining == 0 || expired(); };
+  const auto check = [&]
   {
-    if(expired())
-      return false;
+    const auto before = search.tried.size();
+    proof = search.check(family, !revised);
+    if(search.tried.size() != before)
+      --remaining;
+    if(!proof && !revised && search.failures.size() >= 4)
+      revise();
+  };
+  const auto combine = [&](const auto &self, std::size_t i) -> void
+  {
     if(i == candidates.size())
+      return check();
+    for(const auto &candidate : *candidates[i])
     {
-      proof = search.check(family, !revised);
-      if(!proof && !revised && search.failures.size() >= 4)
-        revise();
-      return proof.has_value();
-    }
-    const auto &list = *candidates[i];
-    for(std::size_t j = 0; j < list.size() && !expired(); ++j)
-    {
-      family.push_back(list[j]);
-      if(self(self, i + 1))
-        return true;
+      if(stopped())
+        return;
+      family.push_back(candidate);
+      self(self, i + 1);
       family.pop_back();
     }
-    return false;
+  };
+
+  // A short depth-first prefix varies mostly the last paths. First try
+  // changing one path at a time in the initial generalized family so a
+  // useful widening on an early path also gets a chance.
+  const auto vary_one_path = [&]
+  {
+    for(const auto &step : exact)
+    {
+      const auto entry = search.generalized.find(step);
+      if(entry == search.generalized.end())
+      {
+        family.clear();
+        return;
+      }
+      family.push_back(entry->second);
+    }
+    for(std::size_t i = 0; i < family.size() && !stopped(); ++i)
+    {
+      const auto original = family[i];
+      for(const auto &candidate : *candidates[i])
+      {
+        if(stopped())
+          break;
+        family[i] = candidate;
+        check();
+      }
+      family[i] = original;
+    }
+    family.clear();
   };
   const auto finish_layer = [&]
   {
     revised = false;
+    remaining = budget;
+    if(budget == initial_budget && !search.generalized.empty())
+      vary_one_path();
     if(
       std::all_of(
         candidates.begin(),
         candidates.end(),
-        [](const auto *path) { return !path->empty(); }) &&
-      combine(combine, 0))
-      return true;
-    if(!revised)
+        [](const auto *path) { return !path->empty(); }))
+      combine(combine, 0);
+    if(!proof && !revised)
       revise();
+    // Double without wrapping the budget back to zero.
+    budget +=
+      std::min(budget, std::numeric_limits<std::size_t>::max() - budget);
     return proof.has_value();
   };
   enumerate_rank_terms(loop, space, solver, deadline, visit, finish_layer);
+  // If the grammar saturates before the deadline, use the remaining time
+  // for deferred combinations, even though no more terms will arrive.
+  while(!proof && !expired() && remaining == 0)
+    finish_layer();
   if(proof && !revised_proof)
     proof->strategy = "iterative-ranking";
   return proof;
