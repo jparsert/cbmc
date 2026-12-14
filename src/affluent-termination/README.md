@@ -150,23 +150,28 @@ The next round starts with integer
 variables and typed constants zero and one at depth zero. Each new depth
 adds addition, subtraction, bitwise AND, and conditional expressions using
 the available source predicates. It keeps distinct simplified expressions,
-checks both rank directions, and tries families formed from the verified
-per-path ranks before advancing to the next depth. For each path it can
+checks both rank directions, and interleaves expression generation with
+checks of families formed from the verified per-path ranks. For each path it can
 keep the exact clause or widen it to strict progress with any necessary
 cutpoint constraints. A rank covering the whole loop can also serve as a
 single clause. Both proof modes use this grammar and family enumeration.
 The initial round tries lexicographic pairs. Later rounds can build longer
 lexicographic ranks from the terms they enumerate.
 
-Both modes check up to 32 new path combinations at depth zero, 64 at
-depth one, 128 at depth two, and so on. The first batch tries changing
-one clause at a time in the generalized family when available. This gives
-early paths a chance to change before depth-first enumeration varies the
-last paths. Previously checked families are skipped without spending
-another slot. Unchecked combinations stay eligible as the lists grow.
-If the grammar runs out, further batches use the remaining time. The
-budget applies only to combinations. Global ranks, initial heuristics,
-repair and SAT selection have separate checks.
+Both modes try up to 32 new path combinations at depth zero. When a
+generalized family is available, the checker first varies one clause at
+a time so that early paths also get a chance to change. At later depths
+it alternates up to 16 new nonconstant expressions with up to 16 new
+families. Each batch has a soft 250 ms limit checked between expressions
+or combinations. A depth ending with a partial expression batch also
+triggers family checks. Individual solver calls can exceed the slice.
+
+The checker resumes pending combinations by index. When candidate lists
+grow, it alternates between the oldest and newest pending combinations,
+using the whole batch for either if the other runs out. Previously checked
+families consume no slots. If the grammar runs out, the checker spends
+the remaining time on deferred combinations. The family budget excludes
+global ranks, initial heuristics, repair and SAT selection.
 
 After four witnessed failures at a grammar depth, or at the end of that
 depth if fewer occur, the checker tries bounded shortcut repair and SAT

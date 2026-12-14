@@ -8,13 +8,13 @@
 #include <util/bitvector_types.h>
 
 #include "cycle_synthesis.h"
+#include "family_batches.h"
 #include "loop_facts.h"
 #include "ranking_synthesis.h"
 #include "symbolic_shortcuts.h"
 
 #include <algorithm>
 #include <functional>
-#include <limits>
 #include <map>
 #include <set>
 
@@ -1334,9 +1334,16 @@ deepen_ranking(ranking_searcht &search, rank_deadlinet deadline)
   // depths. A larger product can insert new choices before an old one,
   // so count only previously untested combinations against the budget.
   constexpr std::size_t initial_budget = 32;
-  std::size_t budget = initial_budget;
+  constexpr std::size_t expression_batch = 16;
+  constexpr std::size_t family_batch = 16;
+  constexpr auto slice = std::chrono::milliseconds(250);
+  using clockt = std::chrono::steady_clock;
+  family_batchest batches;
+  bool newest = false;
   std::size_t remaining = 0;
-  const auto stopped = [&] { return proof || remaining == 0 || expired(); };
+  auto family_limit = deadline;
+  const auto stopped = [&]
+  { return proof || remaining == 0 || clockt::now() >= family_limit; };
   const auto check = [&]
   {
     const auto before = search.tried.size();
@@ -1346,20 +1353,6 @@ deepen_ranking(ranking_searcht &search, rank_deadlinet deadline)
     if(!proof && !revised && search.failures.size() >= 4)
       revise();
   };
-  const auto combine = [&](const auto &self, std::size_t i) -> void
-  {
-    if(i == candidates.size())
-      return check();
-    for(const auto &candidate : *candidates[i])
-    {
-      if(stopped())
-        return;
-      family.push_back(candidate);
-      self(self, i + 1);
-      family.pop_back();
-    }
-  };
-
   // A short depth-first prefix varies mostly the last paths. First try
   // changing one path at a time in the initial generalized family so a
   // useful widening on an early path also gets a chance.
@@ -1389,30 +1382,73 @@ deepen_ranking(ranking_searcht &search, rank_deadlinet deadline)
     }
     family.clear();
   };
-  const auto finish_layer = [&]
+  // Keep indices, never references into the growing candidate vectors.
+  // Only previously unchecked families consume a slot.
+  const auto try_families = [&](bool initial)
   {
-    revised = false;
-    remaining = budget;
-    if(budget == initial_budget && !search.generalized.empty())
+    std::vector<std::size_t> sizes;
+    for(const auto *path : candidates)
+      sizes.push_back(path->size());
+    batches.update(sizes);
+    remaining = initial ? initial_budget : family_batch;
+    family_limit =
+      initial ? deadline : std::min(deadline, clockt::now() + slice);
+    if(initial && !search.generalized.empty())
       vary_one_path();
+    while(!stopped())
+    {
+      const auto indices = batches.next(newest);
+      if(!indices)
+        return false;
+      family.clear();
+      for(std::size_t i = 0; i < indices->size(); ++i)
+        family.push_back((*candidates[i])[(*indices)[i]]);
+      const auto before = remaining;
+      check();
+      if(remaining != before)
+        newest = !newest;
+    }
+    return true;
+  };
+
+  // The enumerator retains its position while we check families. Keep
+  // repair and selection on their own once-per-depth schedule.
+  bool initial = true;
+  std::size_t terms = 0;
+  auto expression_limit = deadline;
+  const auto interleave = [&](const exprt &term)
+  {
+    if(visit(term))
+      return true;
     if(
-      std::all_of(
-        candidates.begin(),
-        candidates.end(),
-        [](const auto *path) { return !path->empty(); }))
-      combine(combine, 0);
-    if(!proof && !revised)
-      revise();
-    // Double without wrapping the budget back to zero.
-    budget +=
-      std::min(budget, std::numeric_limits<std::size_t>::max() - budget);
+      !initial &&
+      (++terms >= expression_batch || clockt::now() >= expression_limit))
+    {
+      try_families(false);
+      terms = 0;
+      expression_limit = clockt::now() + slice;
+    }
     return proof.has_value();
   };
-  enumerate_rank_terms(loop, space, solver, deadline, visit, finish_layer);
-  // If the grammar saturates before the deadline, use the remaining time
-  // for deferred combinations, even though no more terms will arrive.
-  while(!proof && !expired() && remaining == 0)
-    finish_layer();
+  const auto finish_layer = [&]
+  {
+    if(initial || terms != 0)
+      try_families(initial);
+    if(!proof && !revised)
+      revise();
+    revised = false;
+    initial = false;
+    terms = 0;
+    expression_limit = clockt::now() + slice;
+    return proof.has_value();
+  };
+  enumerate_rank_terms(loop, space, solver, deadline, interleave, finish_layer);
+  // Drain deferred combinations if the expression grammar saturates.
+  while(!proof && !expired() && try_families(false))
+  {
+  }
+  if(!proof && !revised && !search.failures.empty())
+    revise();
   if(proof && !revised_proof)
     proof->strategy = "iterative-ranking";
   return proof;

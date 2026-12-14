@@ -322,11 +322,13 @@ foreach(mode IN ITEMS enabled disabled)
     PROPERTIES LABELS affluent-termination TIMEOUT 30)
 endforeach()
 
-# The first grammar round has 32 slots. With generalization disabled,
-# seven initial families and the depth-one global rank bring the total to 40.
+# Seven initial families, 32 depth-zero combinations and the depth-one
+# global proof account for 40 checks. Require additional checks during
+# depth one. The soft time slices make the exact number machine-dependent.
 set(budget_options --function run --require-transitivity --no-shortcut-repair
   --no-ranking-templates --no-path-rank-refinement --stats --iterative-ranking-seconds 20)
-affluence_case(ranking-budget 0 "families checked: 40, .*iterative rank depth reached: 1"
+affluence_case(ranking-budget 0
+  "families checked: (4[1-9]|[5-9][0-9]|[1-9][0-9][0-9]+), .*iterative rank depth reached: 1"
   ${budget_options} --no-path-generalization)
 
 # A single substitution in the generalized family also gives a scalar proof.
@@ -471,3 +473,9 @@ scc_case(transitive local_lex 5 "UNKNOWN.*SCC merge attempts: 0" --require-trans
 scc_case(cycle cycle 5 "UNKNOWN.*SCC merge attempts: 1")
 scc_case(shared shared_edge 0 "cycle prioritizations: 1")
 scc_case(first-cycle shared_edge 0 "cycle prioritizations: 0" --no-cycle-prioritization)
+
+add_executable(affluent-family-batches family_batches.cpp)
+generic_includes(affluent-family-batches)
+add_test(NAME affluent-termination-family-batches COMMAND affluent-family-batches)
+set_tests_properties(affluent-termination-family-batches
+  PROPERTIES LABELS affluent-termination TIMEOUT 10)
