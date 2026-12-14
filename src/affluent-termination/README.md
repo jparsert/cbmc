@@ -33,7 +33,7 @@ To build and run the regression suite:
 
 ```sh
 cmake -S . -B ../build -Denable_cbmc_tests=ON
-cmake --build ../build --target affluent-termination choice-obligations --parallel 4
+cmake --build ../build --target affluent-termination choice-obligations affluent-precedence-graph --parallel 4
 ctest --test-dir ../build -L affluent-termination --output-on-failure
 ```
 
@@ -96,6 +96,8 @@ these switches to compare their effect on coverage and solver cost.
 | `--no-path-generalization` | Skip the extra path families that permit any strict progress in the ranked variable. Bounded path widening still applies. |
 | `--no-path-rank-refinement` | Skip program-derived ranks, predicate splitting, and invariant refinement for arithmetic, modeled self-loops, failed path rankings and failed composition checks. |
 | `--no-ranking-templates` | Skip the registered compound ranking templates, including the unsigned saturating-subtraction template used for CHOICE. Per-path sums and differences are searched independently. |
+| `--no-scc-merging` | Disable joint ranking of cyclic precedence components. |
+| `--no-cycle-prioritization` | Skip the extra shortcut attempts prioritized by sampled cycles. |
 | `--no-family-selection` | Disable SAT-guided selection and ordering of ranked clauses in all rounds. |
 | `--no-symbolic-shortcuts` | Disable symbolic two-path repair in both proof modes. Affluence can still try singleton repairs. |
 | `--no-shortcut-repair` | Disable singleton and symbolic shortcut repair. |
@@ -452,6 +454,32 @@ The CHOICE obligation test compares the extracted transition relation with a
 separate specification over the full unsigned domain. It checks an explicit
 ranking pair and validates concrete cycles in three nearby nonterminating
 programs. The CLI regressions require UNKNOWN for all three.
+
+### Cycles in the precedence graph
+
+For the first failed family in a repair batch, affluence mode completes
+the graph of missing compositions between distinct clauses if the family
+has at most 12 members. This speculative pass shares the analysis deadline
+and has a 1.25 s limit including the one-second SAT margin.
+
+For each nontrivial strongly connected component (SCC), the checker
+tries to rank the exact disjunction of its clauses. It first tries each
+integer variable in either direction, then greedily builds a local
+lexicographic rank unless `--no-lexicographic` is set. The components
+share a budget of at most 96 rank queries. Every joint rank must hold
+on its entire disjunction. The checker verifies that the new union
+covers the old one and checks the resulting family again. A successful
+merge is logged as `scc-merge`. This cannot repair a nontransitive
+union, so transitivity mode skips it.
+
+If merging fails, edges shared by several sampled cycles get priority
+in an extra shortcut attempt when the graph has more cyclic edges than
+the first cycle. One shortest return path per cyclic edge supplies the
+samples. The original first-cycle repair remains available within the
+deadline. `--no-shortcut-repair` disables both shortcut passes while
+leaving SCC merging available. `--stats` reports SCC merge attempts
+and cycle prioritizations. The regression `scc-ranking.c` includes
+a scalar merge, a local lexicographic merge and a genuine execution cycle.
 
 ### SAT-guided family selection
 

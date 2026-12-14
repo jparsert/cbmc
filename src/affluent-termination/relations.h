@@ -55,6 +55,8 @@ public:
 
   mutable std::size_t composition_queries = 0;
   mutable std::size_t composition_cache_hits = 0;
+  mutable std::size_t scc_merge_attempts = 0;
+  mutable std::size_t cycle_prioritizations = 0;
   mutable std::size_t shortcut_attempts = 0;
   mutable std::size_t symbolic_shortcut_attempts = 0;
   mutable std::size_t symbolic_shortcut_successes = 0;

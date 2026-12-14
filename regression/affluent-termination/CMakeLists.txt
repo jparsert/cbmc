@@ -443,3 +443,31 @@ nested_case(positive-doubling-disabled nested-entry-facts double_positive
 nested_case(positive-doubling-disabled-wrap nested-entry-facts double_positive
   compositional 5 "modeled self-loop" --no-inner-entry-facts
   --signed-overflow wrap)
+
+add_executable(affluent-precedence-graph precedence_graph.cpp)
+target_link_libraries(affluent-precedence-graph affluent-termination-lib)
+add_test(NAME affluent-termination-precedence-graph COMMAND affluent-precedence-graph)
+set_tests_properties(affluent-termination-precedence-graph PROPERTIES LABELS affluent-termination)
+
+function(scc_case name entry status pattern)
+  set(options --function ${entry} --stats --check-transitivity --no-family-selection
+    --no-path-rank-refinement --no-ranking-templates ${ARGN})
+  add_test(NAME affluent-termination-scc-${name}
+    COMMAND "${CMAKE_COMMAND}" "-DTOOL=$<TARGET_FILE:affluent-termination>"
+      "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/scc-ranking.c"
+      "-DOPTIONS=${options}" "-DEXPECTED_STATUS=${status}"
+      "-DEXPECTED_OUTPUT=${pattern}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check.cmake")
+  set_tests_properties(affluent-termination-scc-${name}
+    PROPERTIES LABELS affluent-termination TIMEOUT 30)
+endfunction()
+
+scc_case(scalar scalar 0 "max rank arity: 1, transitive: no.*certificate strategy 1: scc-merge"
+  --no-shortcut-repair --no-lexicographic)
+scc_case(lex local_lex 0 "max rank arity: 2, transitive: no.*certificate strategy 1: scc-merge"
+  --no-shortcut-repair)
+scc_case(no-lex local_lex 5 "UNKNOWN.*SCC merge attempts: 1" --no-shortcut-repair --no-lexicographic)
+scc_case(disabled local_lex 5 "UNKNOWN.*SCC merge attempts: 0" --no-shortcut-repair --no-scc-merging)
+scc_case(transitive local_lex 5 "UNKNOWN.*SCC merge attempts: 0" --require-transitivity)
+scc_case(cycle cycle 5 "UNKNOWN.*SCC merge attempts: 1")
+scc_case(shared shared_edge 0 "cycle prioritizations: 1")
+scc_case(first-cycle shared_edge 0 "cycle prioritizations: 0" --no-cycle-prioritization)

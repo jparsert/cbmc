@@ -40,6 +40,8 @@ struct affluence_search_optionst
   std::optional<std::chrono::steady_clock::time_point> iterative_rank_deadline;
   bool family_selection = true;
   bool symbolic_shortcuts = true;
+  bool scc_merging = true;
+  bool cycle_prioritization = true;
 };
 
 /// The proof search reached its configured deadline.

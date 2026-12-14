@@ -7,6 +7,7 @@
 #include <util/arith_tools.h>
 #include <util/bitvector_types.h>
 
+#include "cycle_synthesis.h"
 #include "loop_facts.h"
 #include "ranking_synthesis.h"
 #include "symbolic_shortcuts.h"
@@ -804,8 +805,10 @@ struct ranking_searcht
     if(!tried.insert(std::move(clauses)).second)
       return {};
     const bool collect =
-      save && options.shortcut_repair && failures.size() < 8 &&
-      (!solver.transitive_only || options.symbolic_shortcuts);
+      save && failures.size() < 8 &&
+      (solver.transitive_only
+         ? options.shortcut_repair && options.symbolic_shortcuts
+         : options.shortcut_repair || options.scc_merging);
     std::vector<modelt> witnesses;
     auto proof = check_family(
       family,
@@ -840,14 +843,116 @@ struct ranking_searcht
   }
 
   std::optional<affluence_certificatet>
+  analyze_cycles(const failed_familyt &failed, std::vector<modelt> &priority);
+
+  std::optional<affluence_certificatet> repair_shortcuts(
+    const std::vector<failed_familyt> &failed_families,
+    std::optional<rank_deadlinet> deadline);
+
+  std::optional<affluence_certificatet>
   repair(std::optional<rank_deadlinet> deadline);
 };
+
+std::optional<affluence_certificatet> ranking_searcht::analyze_cycles(
+  const failed_familyt &failed,
+  std::vector<modelt> &priority)
+{
+  const auto &family = failed.first;
+  exprt::operandst clauses;
+  for(const auto &candidate : family)
+    clauses.push_back(candidate.clause);
+  const auto original = disjunction(clauses);
+  const auto outside = not_exprt(space.on_first_and_last(original));
+
+  // The lazy ordering check stops at its first cycle. Complete the graph
+  // only here, reusing composition checks against this same union.
+  using edget = precedence_cyclest::edget;
+  std::vector<edget> edges;
+  std::map<edget, modelt> witnesses;
+  for(std::size_t i = 0; i < clauses.size(); ++i)
+    for(std::size_t j = 0; j < clauses.size(); ++j)
+      if(i != j)
+        if(
+          auto missing = cache.missing_shortcut(
+            clauses[i], clauses[j], clauses, outside, space, solver))
+        {
+          edges.emplace_back(i, j);
+          witnesses.emplace(edges.back(), std::move(*missing));
+        }
+
+  const auto cycles = analyze_precedence(clauses.size(), edges);
+  if(
+    options.shortcut_repair && options.cycle_prioritization &&
+    cycles.repair_order.size() > failed.second.size())
+  {
+    for(const auto &edge : cycles.repair_order)
+      priority.push_back(std::move(witnesses.at(edge)));
+  }
+  if(!options.scc_merging || cycles.components.size() == family.size())
+    return {};
+
+  ++solver.scc_merge_attempts;
+  const auto merged =
+    rank_components(family, cycles, loop, space, solver, options.lexicographic);
+  if(!merged)
+    return {};
+
+  // The input family already covers the loop. Check preservation explicitly
+  // and verify the new order independently of the graph used for synthesis.
+  exprt::operandst cover;
+  for(const auto &candidate : *merged)
+    cover.push_back(candidate.clause);
+  if(!solver.unsatisfiable(and_exprt(original, not_exprt(disjunction(cover)))))
+    return {};
+  auto proof = check_family(*merged, space, solver, check_transitivity);
+  if(proof)
+    proof->strategy = "scc-merge";
+  return proof;
+}
 
 std::optional<affluence_certificatet>
 ranking_searcht::repair(std::optional<rank_deadlinet> deadline)
 {
   std::vector<failed_familyt> failed_families;
   failed_families.swap(failures);
+  // One bounded graph analysis per round. Merging preserves the union,
+  // so it cannot change the outcome of a transitivity check.
+  if(
+    !solver.transitive_only && !failed_families.empty() &&
+    failed_families.front().first.size() <= 12 &&
+    (options.scc_merging || options.cycle_prioritization))
+  {
+    const auto limit = std::min(
+      deadline.value_or(rank_deadlinet::max()),
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(1250));
+    const auto &failed = failed_families.front();
+    std::vector<modelt> priority;
+    std::optional<affluence_certificatet> proof;
+    if(
+      solver.try_speculative(
+        limit, [&] { proof = analyze_cycles(failed, priority); }))
+    {
+      if(proof)
+        return proof;
+      // Preserve the original first-cycle repair budget if prioritizing
+      // shared edges fails. The score is a heuristic, not a proof.
+      if(!priority.empty())
+      {
+        ++solver.cycle_prioritizations;
+        if(auto repaired = repair_shortcuts({{failed.first, priority}}, limit))
+          return repaired;
+      }
+    }
+  }
+  if(!options.shortcut_repair)
+    return {};
+  return repair_shortcuts(failed_families, deadline);
+}
+
+std::optional<affluence_certificatet> ranking_searcht::repair_shortcuts(
+  const std::vector<failed_familyt> &failed_families,
+  std::optional<rank_deadlinet> deadline)
+{
   std::size_t remaining = 4;
   if(!solver.transitive_only)
     for(const auto &failed : failed_families)

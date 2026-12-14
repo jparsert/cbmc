@@ -128,6 +128,7 @@ public:
         "induction)(no-inner-entry-facts)(no-inner-exit-inequalities)(no-supporting-invariants)(no-"
         "lexicographic)(no-path-"
         "generalization)(no-path-rank-refinement)(no-ranking-templates)"
+        "(no-scc-merging)(no-cycle-prioritization)"
         "(no-shortcut-repair)(no-symbolic-shortcuts)(no-family-selection)(no-inline-"
         "helpers)(no-sequential-loops)(nested-loops):(stats)("
         "signed-overflow):(iterative-ranking-seconds):(version)(32)(64)",
@@ -164,6 +165,8 @@ public:
          "refinement\n"
       << "  --no-ranking-templates  disable compound ranking templates\n"
       << "  --no-symbolic-shortcuts  disable symbolic composition repair\n"
+      << "  --no-scc-merging       disable joint ranking of cyclic components\n"
+      << "  --no-cycle-prioritization  retain first-cycle shortcut order\n"
       << "  --no-shortcut-repair  disable witness-guided shortcut synthesis\n"
       << "  --no-family-selection  disable SAT-guided affluent family "
          "selection\n"
@@ -281,6 +284,8 @@ public:
                   << solver.derived_rank_counterexamples
                   << ", speculative queries abandoned: "
                   << solver.speculative_queries_abandoned
+                  << ", SCC merge attempts: " << solver.scc_merge_attempts
+                  << ", cycle prioritizations: " << solver.cycle_prioritizations
                   << '\n';
     };
     try
@@ -340,7 +345,9 @@ public:
               start + std::chrono::seconds(iterative_seconds))
           : std::nullopt,
         !cmdline.isset("no-family-selection"),
-        !cmdline.isset("no-symbolic-shortcuts")};
+        !cmdline.isset("no-symbolic-shortcuts"),
+        !cmdline.isset("no-scc-merging"),
+        !cmdline.isset("no-cycle-prioritization")};
       std::vector<affluence_certificatet> proofs;
       for(const auto &loop : loops)
         proofs.push_back(prove_by_affluence(
