@@ -470,7 +470,12 @@ and has a 1.25 s limit including the one-second SAT margin.
 For each nontrivial strongly connected component (SCC), the checker
 tries to rank the exact disjunction of its clauses. It first tries each
 integer variable in either direction, then greedily builds a local
-lexicographic rank unless `--no-lexicographic` is set. The components
+lexicographic rank unless `--no-lexicographic` is set. If this fails and
+the loop has at most eight integer variables, the checker enumerates
+pairwise sums and differences using CBMC's expression enumerator. It
+tries each in both directions as a scalar rank and, when enabled, as
+a lexicographic component. It retains any verified prefix and reconsiders
+variables when a new component narrows the set of tied steps. All SCCs
 share a budget of at most 96 rank queries. Every joint rank must hold
 on its entire disjunction. The checker verifies that the new union
 covers the old one and checks the resulting family again. A successful

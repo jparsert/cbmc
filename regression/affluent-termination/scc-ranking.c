@@ -75,3 +75,57 @@ void shared_edge(unsigned char x)
     else
       return;
 }
+
+// Neither coordinate is monotone. The guard keeps the byte sum in range.
+void sum_rank(unsigned char x, unsigned char y)
+{
+  while(x >= 2 && y >= 2 && x + y <= 200)
+  {
+    if(x >= y)
+    {
+      x -= 2;
+      ++y;
+    }
+    else
+    {
+      ++x;
+      y -= 2;
+    }
+  }
+}
+
+// The gap x-y decreases, although both variables can move either way.
+void difference(unsigned char x, unsigned char y)
+{
+  while(y && x > y + 1 && x < 200)
+  {
+    if(x >= 100)
+    {
+      x -= 2;
+      --y;
+    }
+    else
+    {
+      ++x;
+      y += 2;
+    }
+  }
+}
+
+// The sum decreases on the first branch and ties on the second, where x increases.
+void lex_sum(unsigned char x, unsigned char y)
+{
+  while((x == 4 && y == 2) || (x == 2 && y == 3) || (x == 3 && y == 2))
+  {
+    if(x >= y)
+    {
+      x -= 2;
+      ++y;
+    }
+    else
+    {
+      ++x;
+      --y;
+    }
+  }
+}

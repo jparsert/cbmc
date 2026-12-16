@@ -71,49 +71,64 @@ std::optional<exprt> joint_rank(
       for(const auto &order : {ID_lt, ID_gt})
         terms.emplace_back(space.post_value(v), order, v);
 
-  // Try every scalar first, including when lexicographic ranks are off.
-  for(const auto &term : terms)
-  {
-    if(!budget)
-      return {};
-    --budget;
-    if(solver.unsatisfiable(and_exprt(steps, not_exprt(term))))
-      return term;
-  }
-  if(!lexicographic)
-    return {};
-
   exprt prefix = true_exprt();
   exprt::operandst progress;
-  while(!terms.empty())
+  // Preserve the cheap variable-only search. If it stalls, keep its
+  // verified prefix and allow arithmetic terms to resolve the remaining ties.
+  for(bool arithmetic : {false, true})
   {
-    const auto tied = conjunction(steps, prefix);
-    bool extended = false;
-    for(auto it = terms.begin(); it != terms.end(); ++it)
-    {
-      if(budget < 3)
-        return {};
-      budget -= 3;
-      const equal_exprt equal(it->lhs(), it->rhs());
-      if(
-        !solver.unsatisfiable(
-          and_exprt(tied, not_exprt(or_exprt(*it, equal)))) ||
-        solver.unsatisfiable(and_exprt(tied, *it)))
-        continue;
+    const auto first_new = arithmetic ? terms.size() : 0;
+    if(arithmetic)
+      for(const auto &term : solver.arithmetic_rank_terms(loop.variables))
+        for(const auto &order : {ID_lt, ID_gt})
+          terms.emplace_back(space.post_value(term), order, term);
 
-      progress.push_back(and_exprt(prefix, *it));
-      prefix = conjunction(prefix, equal);
-      terms.erase(it);
-      extended = true;
-      // Check the exact tuple exported in the certificate on the whole
-      // union. No witness or graph heuristic discharges this obligation.
-      const auto rank = disjunction(progress);
-      if(solver.unsatisfiable(and_exprt(steps, not_exprt(rank))))
-        return rank;
-      break;
+    // Check new scalar ranks on the entire SCC, even with tuples disabled.
+    for(std::size_t i = first_new; i < terms.size(); ++i)
+    {
+      if(!budget)
+        return {};
+      --budget;
+      if(solver.unsatisfiable(and_exprt(steps, not_exprt(terms[i]))))
+        return terms[i];
     }
-    if(!extended)
-      break;
+    if(!lexicographic)
+      continue;
+
+    // Previous candidates already failed on this set of ties. Revisit
+    // them only after another component has narrowed that set.
+    auto start = first_new;
+    while(start < terms.size())
+    {
+      const auto tied = conjunction(steps, prefix);
+      bool extended = false;
+      for(auto it = terms.begin() + start; it != terms.end(); ++it)
+      {
+        if(budget < 3)
+          return {};
+        budget -= 3;
+        const equal_exprt equal(it->lhs(), it->rhs());
+        if(
+          !solver.unsatisfiable(
+            and_exprt(tied, not_exprt(or_exprt(*it, equal)))) ||
+          solver.unsatisfiable(and_exprt(tied, *it)))
+          continue;
+
+        progress.push_back(and_exprt(prefix, *it));
+        prefix = conjunction(prefix, equal);
+        terms.erase(it);
+        start = 0;
+        extended = true;
+        // Check the exact tuple exported in the certificate on the whole
+        // union. No witness or graph heuristic discharges this obligation.
+        const auto rank = disjunction(progress);
+        if(solver.unsatisfiable(and_exprt(steps, not_exprt(rank))))
+          return rank;
+        break;
+      }
+      if(!extended)
+        break;
+    }
   }
   return {};
 }

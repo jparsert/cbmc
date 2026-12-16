@@ -473,6 +473,14 @@ scc_case(transitive local_lex 5 "UNKNOWN.*SCC merge attempts: 0" --require-trans
 scc_case(cycle cycle 5 "UNKNOWN.*SCC merge attempts: 1")
 scc_case(shared shared_edge 0 "cycle prioritizations: 1")
 scc_case(first-cycle shared_edge 0 "cycle prioritizations: 0" --no-cycle-prioritization)
+scc_case(sum sum_rank 0 "max rank arity: 1, transitive: no.*certificate strategy 1: scc-merge"
+  --no-shortcut-repair --no-lexicographic)
+scc_case(difference difference 0 "max rank arity: 1, transitive: no.*certificate strategy 1: scc-merge"
+  --no-shortcut-repair --no-lexicographic)
+scc_case(lex-sum lex_sum 0 "max rank arity: 2, transitive: no.*certificate strategy 1: scc-merge"
+  --no-shortcut-repair)
+scc_case(lex-sum-disabled lex_sum 5 "UNKNOWN.*SCC merge attempts: 1"
+  --no-shortcut-repair --no-lexicographic)
 
 add_executable(affluent-family-batches family_batches.cpp)
 generic_includes(affluent-family-batches)

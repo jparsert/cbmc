@@ -38,6 +38,10 @@ public:
   mutable std::size_t iterative_rank_depth = 0;
   mutable std::size_t iterative_rank_terms = 0;
 
+  /// Bounded sums and differences shared by path and SCC ranking.
+  std::vector<exprt>
+  arithmetic_rank_terms(const std::vector<symbol_exprt> &variables) const;
+
   std::optional<exprt> synthesize_progress(
     const exprt &step,
     const std::vector<symbol_exprt> &variables,
